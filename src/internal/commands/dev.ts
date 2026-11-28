@@ -1,9 +1,11 @@
-import { Command } from "commander";
 import { Effect } from "effect";
-import { runDevServer } from "jive-abstract-library";
+import { Cli, runDevServer } from "jive-abstract-library";
 import { PackageJsonSchema } from "../public/manifest";
 
 /** `jive-backend-convex dev`: keeps package.schema.json current while the package is being edited. */
-export const dev = new Command("dev")
-  .description("watch this package and keep its generated package.schema.json current while you work")
-  .action(() => runDevServer({ genPackageJsonSchema: Effect.succeed(PackageJsonSchema) }));
+export const dev = Cli.command({
+  description: "watch this package and keep its generated package.schema.json current while you work",
+  *run() {
+    yield* Effect.promise(() => runDevServer({ genPackageJsonSchema: Effect.succeed(PackageJsonSchema) }));
+  },
+});

@@ -1,11 +1,18 @@
-import { program } from "commander";
+import { Effect, Runtime, pipe } from "effect";
+import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { Cli } from "jive-abstract-library";
+import { version } from "../../package.json";
 import { cicd } from "../internal/commands/cicd";
 import { dev } from "../internal/commands/dev";
 import { CLI_CMD_NAME } from "../internal/common/constants";
 
-program.name(CLI_CMD_NAME).description("deploy a package that extends jive-abstract-backend-convex to Convex, and publish its client");
-program.addCommand(cicd);
-program.addCommand(dev);
-program.parse();
+const cli = Cli.make(CLI_CMD_NAME, { cicd, dev });
 
-if (process.argv.length <= 2) program.help();
+BunRuntime.runMain(pipe(Cli.run(cli, { version }), Effect.provide(Cli.terminalLogger), Effect.provide(BunServices.layer)), {
+  // Exit as soon as the command is done, whatever it leaves open (an HTTP client's idle connections): a pipeline
+  // step waits for the process, not for the command.
+  teardown: (exit, onExit) => Runtime.defaultTeardown(exit, (code) => {
+    onExit(code);
+    process.exit(code);
+  }),
+});
