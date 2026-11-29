@@ -41,7 +41,7 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, environment, context });
 
     yield* Effect.log(`Environment variables on ${deployment.name}:`);
-    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables });
+    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: process.env });
 
     const afterDeploy = Option.fromNullishOr(backend.afterDeploy).pipe(Option.map((after) => after.function));
     yield* ConvexCredential.$match(credential, {

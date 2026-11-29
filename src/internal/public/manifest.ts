@@ -89,6 +89,11 @@ const EnvironmentVariable = Schema.Union([
       description: "Generated on the first deploy that finds the variable absent, then never touched again. If the deployment's variables cannot be read, the deploy stops rather than risk replacing a key in use.",
     }),
   }),
+  Schema.Struct({
+    fromSecret: Schema.NonEmptyString.annotate({
+      description: "The name of a deploy secret, which jive.cicd.requiredSecrets must list: its value is written on every deploy, never logged. For a credential the backend itself uses, such as a Convex team access token.",
+    }),
+  }),
 ]);
 export type EnvironmentVariable = typeof EnvironmentVariable.Type;
 
@@ -215,6 +220,15 @@ function deployKeyProblems(backend: BackendConvexConfig, previews: boolean): Rea
   return problems;
 }
 
+/** A `fromSecret` naming a secret the pipeline never exports: only `requiredSecrets` reach the deploy job. */
+function unlistedSecretProblems(backend: BackendConvexConfig, requiredSecrets: ReadonlyArray<string>): ReadonlyArray<string> {
+  return Object.entries(backend.environments).flatMap(([name, config]) =>
+    Object.entries(config.environmentVariables).flatMap(([variable, spec]) =>
+      "fromSecret" in spec && !requiredSecrets.includes(spec.fromSecret)
+        ? [`"${name}": ${variable} comes from the secret ${spec.fromSecret}, which jive.cicd.requiredSecrets must list`]
+        : []));
+}
+
 /**
  * The whole package.json. Checks that span `jive.cicd` and this abstract's block run here, at decode: an
  * environment the pipeline would deploy with no configuration, or configuration nothing deploys, fails
@@ -231,6 +245,7 @@ export const PackageJsonSchema = makeJivePackageJsonSchema({ [BACKEND_CONVEX_KEY
         ? []
         : [`jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`]),
       ...(credentials[0] === DEPLOY_KEY_SECRET ? deployKeyProblems(backend, cicd.deploy.previews) : []),
+      ...unlistedSecretProblems(backend, cicd.requiredSecrets ?? []),
     ];
     return problems.length === 0 ? undefined : problems.join("\n");
   }),

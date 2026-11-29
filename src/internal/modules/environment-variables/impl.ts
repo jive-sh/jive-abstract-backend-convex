@@ -12,8 +12,9 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
   *apply(input: {
     readonly deployment: ConvexDeployment;
     readonly declared: Readonly<Record<string, EnvironmentVariable>>;
+    readonly secrets: Readonly<Record<string, string | undefined>>;
   }): EffectGen<void, string> {
-    const { deployment, declared } = input;
+    const { deployment, declared, secrets } = input;
     const current = yield* Effect.mapError(
       effunct(this.dependencies.ConvexDeploymentApi.listEnvironmentVariables.bind(this.dependencies.ConvexDeploymentApi))(deployment),
       (e) => `${e}\nStopping: without the current list, whether a generate-once key already exists is unknown, and replacing one in use is unrecoverable.`,
@@ -29,6 +30,21 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
         } else {
           changes.set(name, spec.value);
           yield* Effect.log(`  ${name}: ${current.has(name) ? "updating" : "setting"}`);
+        }
+        continue;
+      }
+
+      if ("fromSecret" in spec) {
+        owned.add(name);
+        const value = secrets[spec.fromSecret];
+        if (value === undefined || value === "") {
+          return yield* Effect.fail(`${name} comes from the secret ${spec.fromSecret}, which this job does not have`);
+        }
+        if (current.get(name) === value) {
+          yield* Effect.log(`  ${name}: unchanged (from ${spec.fromSecret})`);
+        } else {
+          changes.set(name, value);
+          yield* Effect.log(`  ${name}: ${current.has(name) ? "updating" : "setting"} from ${spec.fromSecret}`);
         }
         continue;
       }
