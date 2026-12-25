@@ -1,12 +1,13 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Effect, Exit, Layer, Option, Redacted, Schema, pipe } from "effect";
-import { HttpClient, HttpClientResponse } from "effect/http";
+import { Headers, HttpClient, HttpClientResponse } from "effect/http";
 import { effunct } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
-import { PackageJsonSchema, type PackageJson } from "../../public/manifest";
+import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, manifestText, type ManifestText } from "../../public/manifest-text.test";
+import { PackageJsonSchema } from "../../public/manifest";
 import { ClientPackageImpl } from "../client-package/impl";
 import { ConvexCliImpl } from "../convex-cli/impl";
-import { ConvexCredential } from "../convex-credential/interface";
+import { ConvexCredential, type DeployKeyDeployment } from "../convex-credential/interface";
 import { ConvexCredentialImpl } from "../convex-credential/impl";
 import { ConvexDeploymentApiImpl } from "../convex-deployment-api/impl";
 import { ConvexHttpImpl } from "../convex-http/impl";
@@ -30,36 +31,11 @@ const context: PipelineContext = {
   event: { type: "COMMIT" },
 };
 
-/** A manifest decoded by the real schema; Preview is a second environment when `previews` is on. */
-function packageJson(input: { previews?: boolean } = {}): PackageJson {
-  const environment = { environmentVariables: {}, customDomains: [] };
-  return Schema.decodeUnknownSync(PackageJsonSchema)({
-    $schema: "./package.schema.json",
-    name: "@jive-sh/server",
-    version: "0.1.0",
-    license: "MIT",
-    scripts: Object.fromEntries([
-      "jive:cicd:get-config", "jive:cicd:build", "jive:cicd:audit", "jive:cicd:deploy:plan", "jive:cicd:upload-artifacts", "jive:cicd:deploy",
-    ].map((hook) => [hook, "x"])),
-    jive: {
-      cicd: {
-        deploy: { verb: "Deploy to", branches: { main: ["latest"] }, previews: input.previews ?? false, sequentially: true },
-        runsOnPullRequests: true,
-        runsOn: "ubuntu-latest",
-        requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"],
-      },
-      "backend-convex": {
-        team: 551884,
-        project: "jive-server",
-        clientPackageName: "@jive-sh/server-client",
-        region: "aws-us-east-1",
-        environments: input.previews === true ? { latest: environment, Preview: environment } : { latest: environment },
-        afterDeploy: { function: "deploys:record" },
-        provisionWithJive: null,
-      },
-    },
-  });
-}
+const MANIFEST: ManifestText = {
+  ...COMPLETE_MANIFEST,
+  backend: { ...COMPLETE_MANIFEST.backend, afterDeploy: '{"function":"deploys:record"}' },
+};
+const decode = (manifest: ManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(manifestText(manifest));
 
 const KEY_DEPLOYMENT: ConvexDeployment = { name: "happy-otter-123", cloudUrl: "https://happy-otter-123.convex.cloud" };
 const MINTED_DEPLOYMENT: ConvexDeployment = { name: "minted-deployment-1", cloudUrl: "https://minted-deployment-1.convex.cloud" };
@@ -67,25 +43,28 @@ const MINTED_DEPLOYMENT: ConvexDeployment = { name: "minted-deployment-1", cloud
 let calls: Array<string> = [];
 beforeEach(() => { calls = []; });
 
-function layerFor(input: {
-  credential: ConvexCredential;
-  named?: { teamId: number; projectSlug: string; reference: Option.Option<string> };
-  manifest?: PackageJson;
-}) {
-  const named = input.named ?? { teamId: 551884, projectSlug: "jive-server", reference: Option.some("latest") };
+interface Scenario {
+  readonly environment: string;
+  readonly manifest: ManifestText;
+  readonly credential: ConvexCredential;
+  /** The deployment Convex says the deploy key names. */
+  readonly named: DeployKeyDeployment;
+}
+
+function layerFor(input: Scenario) {
   return pipe(
     BackendImpl.Layer,
     Layer.provideMerge(Layer.mergeAll(
-      PackageImpl.mockLayer({ *load() { return input.manifest ?? packageJson(); } }),
+      PackageImpl.mockLayer({ *load() { return decode(input.manifest); } }),
       ConvexCredentialImpl.mockLayer({
         *current() { return input.credential; },
         *deployKeyDeployment() {
           calls.push("ask which deployment the key names");
-          return { deployment: KEY_DEPLOYMENT, ...named };
+          return input.named;
         },
       }),
       ConvexManagementApiImpl.mockLayer({
-        *ensureProject() { calls.push("ensure project"); return { id: 1, slug: "jive-server", teamId: 551884 }; },
+        *ensureProject() { calls.push("ensure project"); return { id: 1, slug: "example", teamId: 551884 }; },
         *ensureDeployment() { calls.push("ensure deployment"); return MINTED_DEPLOYMENT; },
         *createDeployKey() { calls.push("mint deploy key"); return Redacted.make("minted-key"); },
         *deleteDeployKey() { calls.push("delete deploy key"); },
@@ -110,21 +89,26 @@ function layerFor(input: {
   );
 }
 
-function deploy(layer: ReturnType<typeof layerFor>, environment = "latest"): Promise<Exit.Exit<void, string>> {
+function deploy(scenario: Scenario): Promise<Exit.Exit<void, string>> {
   return Effect.runPromiseExit(pipe(
     effunct(function* () {
-      yield* (yield* backendModules.Backend).deploy({ environment, context });
+      yield* (yield* backendModules.Backend).deploy({ environment: scenario.environment, context });
     })(),
-    Effect.provide(layer),
+    Effect.provide(layerFor(scenario)),
   ));
 }
 
 const teamToken = ConvexCredential.TeamAccessToken({ token: Redacted.make("team-token") });
 const deployKey = ConvexCredential.DeployKey({ key: Redacted.make("prod:happy-otter-123|secret"), deploymentName: "happy-otter-123" });
 
+/** The manifest's own deployment, as the key names it. */
+const OWN_DEPLOYMENT: DeployKeyDeployment = { deployment: KEY_DEPLOYMENT, teamId: 551884, projectSlug: "example", reference: Option.some("latest") };
+const WITH_TEAM_TOKEN: Scenario = { environment: "latest", manifest: MANIFEST, credential: teamToken, named: OWN_DEPLOYMENT };
+const WITH_DEPLOY_KEY: Scenario = { ...WITH_TEAM_TOKEN, credential: deployKey };
+
 describe("with a team access token", () => {
   test("ensures the project and deployment, pushes with a key minted for the run, deletes it, and manages custom domains", async () => {
-    expect(Exit.isSuccess(await deploy(layerFor({ credential: teamToken })))).toBe(true);
+    expect(Exit.isSuccess(await deploy(WITH_TEAM_TOKEN))).toBe(true);
     expect(calls).toEqual([
       "ensure project",
       "ensure deployment",
@@ -141,7 +125,7 @@ describe("with a team access token", () => {
 
 describe("with a production deploy key", () => {
   test("deploys to the key's deployment with the key itself, touching no Management API", async () => {
-    expect(Exit.isSuccess(await deploy(layerFor({ credential: deployKey })))).toBe(true);
+    expect(Exit.isSuccess(await deploy(WITH_DEPLOY_KEY))).toBe(true);
     expect(calls).toEqual([
       "ask which deployment the key names",
       "apply variables on happy-otter-123",
@@ -150,34 +134,35 @@ describe("with a production deploy key", () => {
     ]);
   });
 
-  async function refusal(input: Parameters<typeof layerFor>[0], environment?: string): Promise<string> {
-    const exit = await deploy(layerFor(input), environment);
+  async function refusal(scenario: Scenario): Promise<string> {
+    const exit = await deploy(scenario);
     expect(Exit.isFailure(exit)).toBe(true);
     expect(calls.filter((call) => call !== "ask which deployment the key names")).toEqual([]);
     return JSON.stringify(exit);
   }
 
   test("refuses a key whose deployment is another team's, project's or environment's, before changing anything", async () => {
-    expect(await refusal({ credential: deployKey, named: { teamId: 1, projectSlug: "jive-server", reference: Option.some("latest") } }))
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, teamId: 1 } }))
       .toContain("team 1, not 551884");
-    expect(await refusal({ credential: deployKey, named: { teamId: 551884, projectSlug: "other", reference: Option.some("latest") } }))
-      .toContain('project \\"other\\", not \\"jive-server\\"');
-    expect(await refusal({ credential: deployKey, named: { teamId: 551884, projectSlug: "jive-server", reference: Option.some("production") } }))
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, projectSlug: "other" } }))
+      .toContain('project \\"other\\", not \\"example\\"');
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, reference: Option.some("production") } }))
       .toContain('reference \\"production\\", not \\"latest\\"');
-    expect(await refusal({ credential: deployKey, named: { teamId: 551884, projectSlug: "jive-server", reference: Option.none() } }))
-      .toContain("reference");
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, reference: Option.none() } }))
+      .toContain('reference \\"(none)\\", not \\"latest\\"');
   });
 
   test("refuses a Preview environment, which only a team access token can create", async () => {
-    expect(await refusal({ credential: deployKey, manifest: packageJson({ previews: true }) }, "Preview")).toContain("only CONVEX_TEAM_ACCESS_TOKEN can create");
+    const manifest = { ...MANIFEST, previews: true, backend: { ...MANIFEST.backend, environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }) } };
+    expect(await refusal({ ...WITH_DEPLOY_KEY, environment: "Preview", manifest })).toContain("only CONVEX_TEAM_ACCESS_TOKEN can create");
   });
 });
 
 describe("Convex HTTP under a deploy key", () => {
   test("a Management API call fails naming its step, before anything is sent; a deployment API call carries the key", async () => {
-    const sent: Array<string> = [];
+    const sent: Array<{ readonly url: string; readonly maybeAuthorization: Option.Option<string> }> = [];
     const fakeConvex = HttpClient.make((request) => Effect.sync(() => {
-      sent.push(`${request.url} ${request.headers["authorization"]}`);
+      sent.push({ url: request.url, maybeAuthorization: Headers.get(request.headers, "authorization") });
       return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ convexCloudUrl: "c", convexSiteUrl: "s" }), { status: 200 }));
     }));
     const layer = pipe(
@@ -201,6 +186,9 @@ describe("Convex HTTP under a deploy key", () => {
       Effect.provide(layer),
     ));
     expect(Exit.isSuccess(deploymentApi)).toBe(true);
-    expect(sent).toEqual(["https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls Convex prod:happy-otter-123|secret"]);
+    expect(sent).toEqual([{
+      url: "https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls",
+      maybeAuthorization: Option.some("Convex prod:happy-otter-123|secret"),
+    }]);
   });
 });

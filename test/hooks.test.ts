@@ -1,0 +1,718 @@
+import { describe, expect, test } from "bun:test";
+import { Record } from "effect";
+import {
+  DEPLOYING, DEPLOYMENT, DEPLOY_KEY, DEPLOY_KEY_DEPLOY, MANAGEMENT, SHA, TEAM_TOKEN_DEPLOY, TEAM_TOKEN_JOB, contextFor, filesOf,
+} from "./hook-scenarios";
+import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT } from "../src/internal/public/manifest-text.test";
+import { withHookRun, type HookInput, type Reply } from "./run-hook";
+
+/**
+ * What each hook does, as the pipeline sees it: every request and command in order, with its credentials and body, what
+ * reaches stdout and stderr, and where a run stops when a step fails.
+ */
+
+const TIMEOUT_MS = 180_000;
+
+const refused: Reply = { status: 403, body: '{"code":"Forbidden","message":"no"}' };
+const REFUSED = 'Convex answered 403: {"code":"Forbidden","message":"no"}';
+const ok = (body: object): Reply => ({ status: 200, body: JSON.stringify(body) });
+
+const withConvex = (input: HookInput, answers: HookInput["convex"]): HookInput => ({ ...input, convex: { ...input.convex, ...answers } });
+const withCommand = (input: HookInput, matching: string, exitCode: number, stderr: string): HookInput =>
+  ({ ...input, commands: [{ matching, result: { exitCode, stdout: "", stderr } }, ...input.commands] });
+const withEnvironment = (input: HookInput, environment: object): HookInput =>
+  ({ ...input, files: filesOf({ ...DEPLOYING, backend: { ...DEPLOYING.backend, environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, ...environment } }) } }) });
+
+const TEAM = '{"CONVEX_TEAM_ACCESS_TOKEN":"team-token"}';
+const MINTED = '{"CONVEX_DEPLOY_KEY":"minted-key","CONVEX_TEAM_ACCESS_TOKEN":"team-token"}';
+const KEY = `{"CONVEX_DEPLOY_KEY":"${DEPLOY_KEY}"}`;
+const KEY_NAME = "jive example/server a1b2c3d4e5f6 <time>";
+
+const viewed = (credentials: string) => `["bunx","npm@^11.5.1","view","@example/server-client@0.1.0","version","--json"] ${credentials}`;
+const pushed = (credentials: string) => `["bunx","convex","deploy","--yes","--message","example/server@${SHA}"] ${credentials}`;
+const ran = (credentials: string) => `["bunx","convex","run","deploys:record","{\\"sourceCommitSha\\":\\"${SHA}\\",\\"environment\\":\\"latest\\"}"] ${credentials}`;
+const publishes = (credentials: string) => [
+  `["bunx","npm@^11.5.1","--version"] ${credentials}`,
+  `["bunx","npm@^11.5.1","pack","<package>/dist/client","--pack-destination","<package>/dist","--ignore-scripts","--cache","<cache>","--loglevel","error","--json"] ${credentials}`,
+  `["bunx","npm@^11.5.1","publish","<package>/dist/client.tgz","--tag","latest","--access","public"] ${credentials}`,
+];
+
+const FIND_PROJECT = `GET ${MANAGEMENT}/teams/551884/projects/example`;
+const LIST_DEPLOYMENTS = `GET ${MANAGEMENT}/projects/7/list_deployments`;
+const CREATE_KEY = `POST ${MANAGEMENT}/deployments/happy-otter-123/create_deploy_key`;
+const DELETE_KEY = `POST ${MANAGEMENT}/deployments/happy-otter-123/delete_deploy_key`;
+const CUSTOM_DOMAINS = `GET ${MANAGEMENT}/deployments/happy-otter-123/custom_domains`;
+const LIST_VARIABLES = `GET ${DEPLOYMENT}/list_environment_variables`;
+const SET_VARIABLES = `POST ${DEPLOYMENT}/update_environment_variables`;
+const CANONICAL_URLS = `GET ${DEPLOYMENT}/get_canonical_urls`;
+const SET_CANONICAL_URL = `POST ${DEPLOYMENT}/update_canonical_url`;
+const URL_FOR_KEY = "POST https://api.convex.dev/api/deployment/url_for_key";
+const OWNER_FOR_KEY = "POST https://api.convex.dev/api/deployment/team_and_project_for_key";
+
+const CREATED_KEY = `${CREATE_KEY} (Bearer team-token) {"name":"${KEY_NAME}","expiresAt":<time>,"allowedActions":["deployment:deploy","deployment:functions:runInternalQueries","deployment:functions:runInternalMutations","deployment:functions:runInternalActions"]}`;
+const DELETED_KEY = `${DELETE_KEY} (Bearer team-token) {"id":"${KEY_NAME}"}`;
+const GREETING = '{"changes":[{"name":"GREETING","value":"hello"}]}';
+
+const TEAM_TOKEN_CALLS = [
+  viewed(TEAM),
+  `${FIND_PROJECT} (Bearer team-token)`,
+  `${LIST_DEPLOYMENTS} (Bearer team-token)`,
+  `${LIST_VARIABLES} (Convex team-token)`,
+  `${SET_VARIABLES} (Convex team-token) ${GREETING}`,
+  CREATED_KEY,
+  pushed(MINTED),
+  ran(MINTED),
+  DELETED_KEY,
+  `${CUSTOM_DOMAINS} (Bearer team-token)`,
+  `${CUSTOM_DOMAINS} (Bearer team-token)`,
+  `${CANONICAL_URLS} (Convex team-token)`,
+  `${CANONICAL_URLS} (Convex team-token)`,
+  ...publishes(TEAM),
+];
+
+const DEPLOY_KEY_CALLS = [
+  viewed(KEY),
+  `${URL_FOR_KEY} (no authorization) {"deployKey":"${DEPLOY_KEY}"}`,
+  `${OWNER_FOR_KEY} (no authorization) {"deployKey":"${DEPLOY_KEY}"}`,
+  `${LIST_VARIABLES} (Convex ${DEPLOY_KEY})`,
+  `${SET_VARIABLES} (Convex ${DEPLOY_KEY}) ${GREETING}`,
+  pushed(KEY),
+  ran(KEY),
+  `${CANONICAL_URLS} (Convex ${DEPLOY_KEY})`,
+  ...publishes(KEY),
+];
+
+describe("deploy", () => {
+  test.concurrent("with a team access token", () => withHookRun(TEAM_TOKEN_DEPLOY, (run) => {
+    expect(run.calls).toEqual(TEAM_TOKEN_CALLS);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toBe([
+      "@example/server-client@0.1.0 is not on npm's registry yet, so it is published",
+      'Convex project "example" exists (id 7)',
+      'latest deploys to deployment "latest" of project "example"',
+      'Using deployment "latest": happy-otter-123',
+      "Environment variables on happy-otter-123:",
+      "  GREETING: setting",
+      "Running deploys:record",
+      'Publishing the client @example/server-client@0.1.0 under "latest" (Convex URL https://happy-otter-123.convex.cloud)',
+      "Packing 0.1.0",
+      "Publishing 0.1.0 under latest",
+      "Published 0.1.0",
+      "Deployed @example/server to latest: https://happy-otter-123.convex.cloud",
+      "",
+    ].join("\n"));
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("with a production deploy key", () => withHookRun(DEPLOY_KEY_DEPLOY, (run) => {
+    expect(run.calls).toEqual(DEPLOY_KEY_CALLS);
+    expect(run.stdout).toBe("");
+    expect(run.stderr).toBe([
+      "@example/server-client@0.1.0 is not on npm's registry yet, so it is published",
+      'latest deploys to happy-otter-123 (deployment "latest" of project "example"), the deployment CONVEX_DEPLOY_KEY names',
+      "Environment variables on happy-otter-123:",
+      "  GREETING: setting",
+      "Running deploys:record",
+      "Custom domains: none declared, and CONVEX_DEPLOY_KEY cannot list any others; canonical URLs are left as they are",
+      'Publishing the client @example/server-client@0.1.0 under "latest" (Convex URL https://happy-otter-123.convex.cloud)',
+      "Packing 0.1.0",
+      "Publishing 0.1.0 under latest",
+      "Published 0.1.0",
+      "Deployed @example/server to latest: https://happy-otter-123.convex.cloud",
+      "",
+    ].join("\n"));
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("runs nothing after the push when the manifest names no function", () =>
+    withHookRun({ ...DEPLOY_KEY_DEPLOY, files: filesOf({ ...COMPLETE_MANIFEST, requiredSecrets: ["CONVEX_DEPLOY_KEY"] }) }, (run) => {
+      expect(run.calls).toEqual(DEPLOY_KEY_CALLS.filter((call) => !call.startsWith(SET_VARIABLES) && call !== ran(KEY)));
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+
+  test.concurrent("deploys the functions and leaves the client alone when its version is already published", () =>
+    withHookRun({ ...DEPLOY_KEY_DEPLOY, commands: [{ matching: " view ", result: { exitCode: 0, stdout: '"0.1.0"', stderr: "" } }] }, (run) => {
+      expect(run.calls).toEqual(DEPLOY_KEY_CALLS.slice(0, -3));
+      expect(run.stderr).toContain("Not publishing the client: this environment's version is already on the registry, and callers keep using it\n");
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+
+  test.concurrent("creates the project and the deployment when Convex has neither", () => withHookRun(withConvex(TEAM_TOKEN_DEPLOY, {
+    [FIND_PROJECT]: { status: 404, body: "" },
+    [`POST ${MANAGEMENT}/teams/551884/create_project`]: ok({ id: 7, slug: "example" }),
+    [LIST_DEPLOYMENTS]: ok([]),
+    [`POST ${MANAGEMENT}/projects/7/create_deployment`]: ok({
+      name: "happy-otter-123", deploymentType: "prod", reference: "latest", deploymentUrl: "https://happy-otter-123.convex.cloud", kind: "cloud",
+    }),
+  }), (run) => {
+    expect(run.calls).toEqual([
+      ...TEAM_TOKEN_CALLS.slice(0, 2),
+      `POST ${MANAGEMENT}/teams/551884/create_project (Bearer team-token) {"projectName":"example"}`,
+      `${LIST_DEPLOYMENTS} (Bearer team-token)`,
+      `POST ${MANAGEMENT}/projects/7/create_deployment (Bearer team-token) {"type":"prod","reference":"latest","region":"aws-us-east-1"}`,
+      ...TEAM_TOKEN_CALLS.slice(3),
+    ]);
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("goes on when the minted key cannot be deleted, since it expires on its own", () =>
+    withHookRun(withConvex(TEAM_TOKEN_DEPLOY, { [DELETE_KEY]: refused }), (run) => {
+      expect(run.calls).toEqual(TEAM_TOKEN_CALLS);
+      expect(run.stderr).toContain(`Could not delete deploy key "${KEY_NAME}"; it expires on its own: `);
+      expect(run.stderr).toContain("Convex answered 403");
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+});
+
+/** Each step of a deploy failing: what had run by then, and the reason the hook ends with. */
+const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput; readonly calls: ReadonlyArray<string>; readonly problem: string }> = [
+  {
+    name: "npm cannot say whether the client is published",
+    input: withCommand(TEAM_TOKEN_DEPLOY, " view ", 1, "npm error code E500"),
+    calls: TEAM_TOKEN_CALLS.slice(0, 1),
+    problem: "npm view failed for @example/server-client@0.1.0:\nnpm error code E500",
+  },
+  {
+    name: "Convex refuses the project lookup",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [FIND_PROJECT]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 2),
+    problem: `Could not look up project "example" in team 551884: ${REFUSED}`,
+  },
+  {
+    name: "Convex answers the project lookup with something that is not JSON",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [FIND_PROJECT]: { status: 200, body: "<h1>Convex</h1>" } }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 2),
+    problem: 'Could not look up project "example" in team 551884: Convex\'s reply is not JSON: <h1>Convex</h1>',
+  },
+  {
+    name: "Convex answers the project lookup with null",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [FIND_PROJECT]: { status: 200, body: "null" } }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 2),
+    problem: 'Could not look up project "example" in team 551884: Convex\'s reply has an unexpected shape:\nExpected object',
+  },
+  {
+    name: "Convex creates the project under another slug",
+    input: withConvex(TEAM_TOKEN_DEPLOY, {
+      [FIND_PROJECT]: { status: 404, body: "" },
+      [`POST ${MANAGEMENT}/teams/551884/create_project`]: ok({ id: 8, slug: "example-2" }),
+    }),
+    calls: [...TEAM_TOKEN_CALLS.slice(0, 2), `POST ${MANAGEMENT}/teams/551884/create_project (Bearer team-token) {"projectName":"example"}`],
+    problem: 'Convex created project "example" with slug "example-2" (id 8), so later deploys would not find it. '
+      + 'Set jive.backend-convex.project to "example-2" or delete that project and choose another name.',
+  },
+  {
+    name: "the deployments' list answers 404, which is not an empty list",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [LIST_DEPLOYMENTS]: { status: 404, body: "gone" } }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 3),
+    problem: 'Could not list the deployments of project "example": Convex answered 404: gone',
+  },
+  {
+    name: "the variables cannot be read",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [LIST_VARIABLES]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 4),
+    problem: `Could not list the environment variables of happy-otter-123: ${REFUSED}\n`
+      + "Stopping: without the current list, whether a generate-once key already exists is unknown, and replacing one in use is unrecoverable.",
+  },
+  {
+    name: "the variables cannot be set",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [SET_VARIABLES]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 5),
+    problem: `Could not set GREETING on happy-otter-123: ${REFUSED}`,
+  },
+  {
+    name: "no deploy key can be minted",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [CREATE_KEY]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 6),
+    problem: `Could not create deploy key "${KEY_NAME}" for happy-otter-123: ${REFUSED}`,
+  },
+  {
+    name: "the push fails, after which the minted key is still deleted",
+    input: withCommand(TEAM_TOKEN_DEPLOY, "convex deploy", 3, "push refused\n"),
+    calls: [...TEAM_TOKEN_CALLS.slice(0, 7), DELETED_KEY],
+    problem: "Could not push the Convex functions: `bunx convex` exited with code 3",
+  },
+  {
+    name: "the function after the push fails, after which the minted key is still deleted",
+    input: withCommand(TEAM_TOKEN_DEPLOY, "convex run", 1, "function threw\n"),
+    calls: [...TEAM_TOKEN_CALLS.slice(0, 8), DELETED_KEY],
+    problem: "Could not run deploys:record: `bunx convex` exited with code 1",
+  },
+  {
+    name: "the custom domains cannot be listed",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [CUSTOM_DOMAINS]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 10),
+    problem: `Could not list the custom domains of happy-otter-123: ${REFUSED}`,
+  },
+  {
+    name: "the canonical URLs cannot be read",
+    input: withConvex(TEAM_TOKEN_DEPLOY, { [CANONICAL_URLS]: refused }),
+    calls: TEAM_TOKEN_CALLS.slice(0, 12),
+    problem: `Could not read the canonical URLs of happy-otter-123: ${REFUSED}`,
+  },
+  {
+    name: "npm itself cannot be resolved",
+    input: withCommand(TEAM_TOKEN_DEPLOY, " --version", 1, "no npm"),
+    calls: TEAM_TOKEN_CALLS.slice(0, 14),
+    problem: "Cannot resolve npm@^11.5.1:\nno npm",
+  },
+  {
+    name: "Jive refuses to provision the client, before anything is packed or published",
+    input: withCommand({
+      ...DEPLOY_KEY_DEPLOY,
+      files: filesOf({ ...DEPLOYING, requiredSecrets: ["CONVEX_DEPLOY_KEY"], backend: { ...DEPLOYING.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
+    }, " provision ", 1, "Jive refused\n"),
+    calls: [
+      ...DEPLOY_KEY_CALLS.slice(0, 9),
+      `["bun","x","@jive-sh/jive@0.4.1","login","--cicd"] ${KEY}`,
+      `["bun","x","@jive-sh/jive@0.4.1","provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"] ${KEY}`,
+    ],
+    problem: "jive could not provision @example/server-client (`jive provision connector-package-registry` exited 1), so nothing was published",
+  },
+  {
+    name: "npm cannot pack the client",
+    input: withCommand(TEAM_TOKEN_DEPLOY, " pack ", 1, "npm error pack"),
+    calls: TEAM_TOKEN_CALLS.slice(0, 15),
+    problem: "npm pack failed for <package>/dist/client:\nnpm error pack",
+  },
+  {
+    name: "npm refuses the publish",
+    input: withCommand(TEAM_TOKEN_DEPLOY, " publish ", 1, "npm error E403\n"),
+    calls: TEAM_TOKEN_CALLS,
+    problem: "npm publish failed for <package>/dist/client.tgz with exit code 1",
+  },
+  {
+    name: "Convex does not know the deploy key",
+    input: withConvex(DEPLOY_KEY_DEPLOY, { [URL_FOR_KEY]: { status: 401, body: "bad key" } }),
+    calls: DEPLOY_KEY_CALLS.slice(0, 2),
+    problem: "Could not ask Convex which deployment CONVEX_DEPLOY_KEY names (deployment/url_for_key): Convex answered 401: bad key",
+  },
+  {
+    name: "the deploy key's deployment has no reference",
+    input: withConvex(DEPLOY_KEY_DEPLOY, { [OWNER_FOR_KEY]: { status: 200, body: '{"teamId":551884,"project":"example","reference":null}' } }),
+    calls: DEPLOY_KEY_CALLS.slice(0, 3),
+    problem: 'CONVEX_DEPLOY_KEY names deployment happy-otter-123, which is not latest\'s: it has reference "(none)", not "latest". '
+      + "Use the production deploy key of the deployment jive.backend-convex describes, or set that deployment's reference to \"latest\" "
+      + '(a project\'s default production deployment has reference "production"; the Management API\'s PATCH /v1/deployments/happy-otter-123 changes it).',
+  },
+  {
+    name: "the deploy key belongs to another team's project",
+    input: withConvex(DEPLOY_KEY_DEPLOY, { [OWNER_FOR_KEY]: ok({ teamId: 1, project: "other" }) }),
+    calls: DEPLOY_KEY_CALLS.slice(0, 3),
+    problem: 'CONVEX_DEPLOY_KEY names deployment happy-otter-123, which is not latest\'s: it has team 1, not 551884, project "other", not "example", reference "(none)", not "latest". '
+      + "Use the production deploy key of the deployment jive.backend-convex describes, or set that deployment's reference to \"latest\" "
+      + '(a project\'s default production deployment has reference "production"; the Management API\'s PATCH /v1/deployments/happy-otter-123 changes it).',
+  },
+  {
+    name: "the push with a deploy key fails",
+    input: withCommand(DEPLOY_KEY_DEPLOY, "convex deploy", 1, "push refused\n"),
+    calls: DEPLOY_KEY_CALLS.slice(0, 6),
+    problem: "Could not push the Convex functions: `bunx convex` exited with code 1",
+  },
+  {
+    name: "the function after a push with a deploy key fails",
+    input: withCommand(DEPLOY_KEY_DEPLOY, "convex run", 1, "function threw\n"),
+    calls: DEPLOY_KEY_CALLS.slice(0, 7),
+    problem: "Could not run deploys:record: `bunx convex` exited with code 1",
+  },
+  {
+    name: "the job has no credential",
+    input: { ...TEAM_TOKEN_DEPLOY, environment: Record.remove(TEAM_TOKEN_JOB, "CONVEX_TEAM_ACCESS_TOKEN") },
+    calls: [viewed("{}")],
+    problem: "CONVEX_TEAM_ACCESS_TOKEN is not set. It is a Convex team access token (Convex dashboard, team settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.",
+  },
+  {
+    name: "the job's credential is an empty string",
+    input: { ...DEPLOY_KEY_DEPLOY, environment: { ...DEPLOY_KEY_DEPLOY.environment, CONVEX_DEPLOY_KEY: "" } },
+    calls: [viewed('{"CONVEX_DEPLOY_KEY":""}')],
+    problem: "CONVEX_DEPLOY_KEY is not set. It is a production deploy key (Convex dashboard, the deployment's settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.",
+  },
+  {
+    name: "the job has both credentials",
+    input: { ...DEPLOY_KEY_DEPLOY, environment: { ...DEPLOY_KEY_DEPLOY.environment, CONVEX_TEAM_ACCESS_TOKEN: "team-token" } },
+    calls: [viewed(`{"CONVEX_DEPLOY_KEY":"${DEPLOY_KEY}","CONVEX_TEAM_ACCESS_TOKEN":"team-token"}`)],
+    problem: "Both CONVEX_TEAM_ACCESS_TOKEN and CONVEX_DEPLOY_KEY are set. This package deploys with CONVEX_DEPLOY_KEY, its jive.cicd.requiredSecrets says; unset CONVEX_TEAM_ACCESS_TOKEN so which credential acts is not a guess.",
+  },
+  {
+    name: "the deploy key is not a production one",
+    input: { ...DEPLOY_KEY_DEPLOY, environment: { ...DEPLOY_KEY_DEPLOY.environment, CONVEX_DEPLOY_KEY: "dev:happy-otter-123|key-secret" } },
+    calls: [viewed('{"CONVEX_DEPLOY_KEY":"dev:happy-otter-123|key-secret"}')],
+    problem: 'CONVEX_DEPLOY_KEY is not a production deploy key (one starts "prod:<deployment-name>|"); dev and preview keys cannot deploy an environment.',
+  },
+  {
+    name: "the pipeline deploys an environment the manifest does not have",
+    input: { ...TEAM_TOKEN_DEPLOY, environment: { ...TEAM_TOKEN_JOB, JIVE_DEPLOY_ENVIRONMENT: "Staging" } },
+    calls: ['["bunx","npm@^11.5.1","view","@example/server-client@0.1.0-Staging","version","--json"] {"CONVEX_TEAM_ACCESS_TOKEN":"team-token"}'],
+    problem: 'jive.backend-convex.environments has no entry for "Staging"',
+  },
+];
+
+describe("a deploy stops when", () => {
+  for (const { name, input, calls, problem } of failures) {
+    test.concurrent(name, () => withHookRun(input, (run) => {
+      expect(run.calls).toEqual(calls);
+      expect(run.stderr).toEndWith(`✗ ${problem}\n`);
+      expect(run.stdout).toBe("");
+      expect(run.exitCode).toBe(1);
+    }), TIMEOUT_MS);
+  }
+});
+
+describe("the variables a deploy sets", () => {
+  const SECRET = { TOKEN: { fromSecret: "CONVEX_TEAM_ACCESS_TOKEN" } };
+  const KEY_PAIR = { JWT_PRIVATE_KEY: { generateOnce: { type: "es256KeyPair", publicJwksVariable: "JWT_JWKS" } } };
+  const setCalls = (calls: ReadonlyArray<string>) => calls.filter((call) => call.startsWith(SET_VARIABLES));
+
+  test.concurrent("a deploy secret's value, never logged", () => withHookRun(withEnvironment(TEAM_TOKEN_DEPLOY, { environmentVariables: SECRET }), (run) => {
+    expect(setCalls(run.calls)).toEqual([`${SET_VARIABLES} (Convex team-token) {"changes":[{"name":"TOKEN","value":"team-token"}]}`]);
+    expect(run.stderr).toContain("  TOKEN: setting from CONVEX_TEAM_ACCESS_TOKEN\n");
+    expect(run.stderr).not.toContain("team-token");
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("nothing already on the deployment, and names what it does not own", () => withHookRun(withConvex(
+    withEnvironment(TEAM_TOKEN_DEPLOY, { environmentVariables: { ...SECRET, ...KEY_PAIR, GREETING: { value: "hello" }, REGION: { value: "new" } } }),
+    { [LIST_VARIABLES]: ok({ environmentVariables: { TOKEN: "team-token", JWT_PRIVATE_KEY: "a", JWT_JWKS: "b", GREETING: "hello", REGION: "old", BY_HAND: "c" } }) },
+  ), (run) => {
+    expect(setCalls(run.calls)).toEqual([`${SET_VARIABLES} (Convex team-token) {"changes":[{"name":"REGION","value":"new"}]}`]);
+    expect(run.stderr).toContain([
+      "Environment variables on happy-otter-123:",
+      "  TOKEN: unchanged (from CONVEX_TEAM_ACCESS_TOKEN)",
+      "  JWT_PRIVATE_KEY, JWT_JWKS: already generated, leaving alone",
+      "  GREETING: unchanged",
+      "  REGION: updating",
+      "  Not declared by this package, left alone: BY_HAND",
+      "",
+    ].join("\n"));
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("a new key pair, whose private half is never logged", () => withHookRun(withEnvironment(TEAM_TOKEN_DEPLOY, { environmentVariables: KEY_PAIR }), (run) => {
+    expect(setCalls(run.calls)).toEqual([
+      expect.stringMatching(/ \{"changes":\[\{"name":"JWT_PRIVATE_KEY","value":"\{\\"crv\\":\\"P-256\\",\\"d\\":\\"[\w-]+\\",\\"ext\\":true,\\"key_ops\\":\[\\"sign\\"\],\\"kty\\":\\"EC\\",\\"x\\":\\"[\w-]+\\",\\"y\\":\\"[\w-]+\\",\\"kid\\":\\"[\w-]+\\",\\"alg\\":\\"ES256\\"\}"\},\{"name":"JWT_JWKS","value":"data:text\/plain;charset=utf-8;base64,[A-Za-z0-9+/=]+"\}\]\}$/),
+    ]);
+    expect(run.stderr).toContain("  JWT_PRIVATE_KEY, JWT_JWKS: absent, generated. This deployment holds the only copy.\n");
+    expect(run.stderr).not.toContain("P-256");
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  const stops: ReadonlyArray<{ readonly name: string; readonly variables: object; readonly present: object; readonly required: string; readonly environment: Readonly<Record<string, string>>; readonly problem: string }> = [
+    {
+      name: "a secret the job lacks",
+      variables: { TOKEN: { fromSecret: "OTHER_SECRET" } },
+      present: {},
+      required: "OTHER_SECRET",
+      environment: {},
+      problem: "TOKEN comes from the secret OTHER_SECRET, which this job does not have",
+    },
+    {
+      name: "a secret the job has as an empty string",
+      variables: { TOKEN: { fromSecret: "OTHER_SECRET" } },
+      present: {},
+      required: "OTHER_SECRET",
+      environment: { OTHER_SECRET: "" },
+      problem: "TOKEN comes from the secret OTHER_SECRET, which this job does not have",
+    },
+    {
+      name: "half of a key pair being there",
+      variables: KEY_PAIR,
+      present: { JWT_JWKS: "b" },
+      required: "NPM_TOKEN",
+      environment: {},
+      problem: "JWT_JWKS exists on happy-otter-123 but JWT_PRIVATE_KEY does not. "
+        + "They are generated together, so refusing to generate one half; restore or remove the other by hand.",
+    },
+  ];
+  for (const { name, variables, present, required, environment, problem } of stops) {
+    test.concurrent(`none, and pushes nothing, on ${name}`, () => withHookRun({
+      ...withConvex(TEAM_TOKEN_DEPLOY, { [LIST_VARIABLES]: ok({ environmentVariables: present }) }),
+      environment: { ...TEAM_TOKEN_JOB, ...environment },
+      files: filesOf({
+        ...DEPLOYING,
+        requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN", required],
+        backend: { ...DEPLOYING.backend, environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, environmentVariables: variables } }) },
+      }),
+    }, (run) => {
+      expect(run.calls).toEqual(TEAM_TOKEN_CALLS.slice(0, 4));
+      expect(run.stderr).toEndWith(`✗ ${problem}\n`);
+      expect(run.exitCode).toBe(1);
+    }), TIMEOUT_MS);
+  }
+});
+
+describe("custom domains", () => {
+  const CANONICAL = { domain: "api.example.com", destination: "convexCloud", canonical: true };
+  const PLAIN = { domain: "http.example.com", destination: "convexSite", canonical: false };
+  const UNVERIFIED_WARNING = "api.example.com is not verified yet, so convexCloud keeps Convex's default URL. Create a CNAME from "
+    + "api.example.com to convex.domains and the TXT record at _convex_domains.api.example.com that the Convex "
+    + "dashboard shows; the next deploy after verification makes it canonical.\n";
+  const ADD_DOMAIN = `POST ${MANAGEMENT}/deployments/happy-otter-123/create_custom_domain`;
+  const domainCalls = (calls: ReadonlyArray<string>) => calls.filter((call) => call.startsWith(ADD_DOMAIN) || call.startsWith(SET_CANONICAL_URL));
+  const deploying = withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL, PLAIN] });
+
+  test.concurrent("adds a missing one, reports an undeclared one, and makes the verified canonical one the deployment's URL", () => withHookRun(withConvex(deploying, {
+    [CUSTOM_DOMAINS]: ok({ domains: [
+      { domain: "api.example.com", requestDestination: "convexCloud", verificationTime: 1 },
+      { domain: "old.example.com", requestDestination: "convexSite" },
+    ] }),
+    [ADD_DOMAIN]: { status: 200, body: "" },
+  }), (run) => {
+    expect(domainCalls(run.calls)).toEqual([
+      `${ADD_DOMAIN} (Bearer team-token) {"domain":"http.example.com","requestDestination":"convexSite"}`,
+      `${SET_CANONICAL_URL} (Convex team-token) {"requestDestination":"convexCloud","url":"https://api.example.com"}`,
+    ]);
+    expect(run.stderr).toContain([
+      "Adding custom domain http.example.com (convexSite)",
+      "old.example.com (convexSite) is on happy-otter-123 but not declared; leaving it",
+      "Setting the convexCloud canonical URL to https://api.example.com",
+      "",
+    ].join("\n"));
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  const unverified: ReadonlyArray<{ readonly name: string; readonly body: string }> = [
+    { name: "without a verification time", body: '{"domain":"api.example.com","requestDestination":"convexCloud"}' },
+    { name: "with a null verification time", body: '{"domain":"api.example.com","requestDestination":"convexCloud","verificationTime":null}' },
+  ];
+  for (const { name, body } of unverified) {
+    test.concurrent(`leaves the default URL while Convex reports the canonical one ${name}`, () => withHookRun(withConvex(
+      withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }),
+      { [CUSTOM_DOMAINS]: { status: 200, body: `{"domains":[${body}]}` } },
+    ), (run) => {
+      expect(domainCalls(run.calls)).toEqual([]);
+      expect(run.stderr).toContain(UNVERIFIED_WARNING);
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+  }
+
+  test.concurrent("goes back to Convex's default when the deployment's URL is a domain no longer canonical", () => withHookRun(withConvex(TEAM_TOKEN_DEPLOY, {
+    [CANONICAL_URLS]: ok({ convexCloudUrl: "https://api.example.com", convexSiteUrl: "https://happy-otter-123.convex.site" }),
+  }), (run) => {
+    expect(domainCalls(run.calls)).toEqual([`${SET_CANONICAL_URL} (Convex team-token) {"requestDestination":"convexCloud"}`]);
+    expect(run.stderr).toContain("Setting the convexCloud canonical URL to Convex's default\n");
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("stops when a missing one cannot be added", () => withHookRun(withConvex(deploying, { [ADD_DOMAIN]: refused }), (run) => {
+    expect(run.stderr).toEndWith(`✗ Could not add custom domain api.example.com (convexCloud) to happy-otter-123: ${REFUSED}\n`);
+    expect(run.exitCode).toBe(1);
+  }), TIMEOUT_MS);
+
+  test.concurrent("stops when the canonical URL cannot be set", () => withHookRun(withConvex(TEAM_TOKEN_DEPLOY, {
+    [CANONICAL_URLS]: ok({ convexCloudUrl: "https://api.example.com", convexSiteUrl: "https://happy-otter-123.convex.site" }),
+    [SET_CANONICAL_URL]: refused,
+  }), (run) => {
+    expect(run.stderr).toEndWith(`✗ Could not set the convexCloud canonical URL of happy-otter-123: ${REFUSED}\n`);
+    expect(run.exitCode).toBe(1);
+  }), TIMEOUT_MS);
+});
+
+describe("the published client", () => {
+  const manifest = {
+    ...DEPLOYING,
+    requiredSecrets: ["CONVEX_DEPLOY_KEY"],
+    fields: { ...DEPLOYING.fields, description: '"An example"', publishConfig: '{"registry":"https://npm.example.com","access":"public"}' },
+  };
+
+  test.concurrent("holds the generated API, this deployment's URLs and the backend's own settings", () => withHookRun({ ...DEPLOY_KEY_DEPLOY, files: filesOf(manifest) }, async (run) => {
+    expect(run.exitCode).toBe(0);
+    expect(run.calls).toContain('["bunx","npm@^11.5.1","view","@example/server-client@0.1.0","version","--json","--registry","https://npm.example.com"] ' + KEY);
+    expect(await run.read("dist/client/package.json")).toBe(`{
+  "name": "@example/server-client",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "An example",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/example/server.git"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    }
+  },
+  "peerDependencies": {
+    "convex": "^1.48.0"
+  },
+  "publishConfig": {
+    "registry": "https://npm.example.com",
+    "access": "public"
+  }
+}
+`);
+    expect(await run.read("dist/client/index.js")).toBe(`export { api } from "./_generated/api.js";
+/** The URL to pass to ConvexClient or ConvexReactClient: this environment's canonical Convex API URL. */
+export const convexUrl = "https://happy-otter-123.convex.cloud";
+/** Where this environment's HTTP actions are served. */
+export const convexSiteUrl = "https://happy-otter-123.convex.site";
+/** Which deploy these functions came from. */
+export const deployment = {"environment":"latest","sourceCommitSha":"${SHA}","version":"0.1.0"};
+`);
+    for (const file of ["api.js", "api.d.ts", "dataModel.d.ts"]) {
+      expect(await run.read(`dist/client/_generated/${file}`)).toBe(`// ${file}`);
+    }
+  }), TIMEOUT_MS);
+
+  test.concurrent("is provisioned by Jive first when the manifest says so", () => withHookRun({
+    ...DEPLOY_KEY_DEPLOY,
+    files: filesOf({ ...manifest, backend: { ...manifest.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
+  }, (run) => {
+    expect(run.calls.slice(-5, -2)).toEqual([
+      expect.stringContaining('"--version"'),
+      expect.stringContaining(',"login","--cicd"]'),
+      expect.stringContaining(',"provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"]'),
+    ]);
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+});
+
+describe("deploy-plan", () => {
+  const plans: ReadonlyArray<{ readonly name: string; readonly input: HookInput; readonly calls: ReadonlyArray<string>; readonly url: string }> = [
+    {
+      name: "the deployment's HTTP actions URL with a deploy key",
+      input: DEPLOY_KEY_DEPLOY,
+      calls: [...DEPLOY_KEY_CALLS.slice(1, 3), `${CANONICAL_URLS} (Convex ${DEPLOY_KEY})`],
+      url: "https://happy-otter-123.convex.site",
+    },
+    {
+      name: "the deployment's HTTP actions URL with a team access token",
+      input: TEAM_TOKEN_DEPLOY,
+      calls: [...TEAM_TOKEN_CALLS.slice(1, 3), `${CANONICAL_URLS} (Convex team-token)`],
+      url: "https://happy-otter-123.convex.site",
+    },
+    {
+      name: "the first HTTP actions domain the manifest declares",
+      input: withEnvironment(TEAM_TOKEN_DEPLOY, {
+        customDomains: [
+          { domain: "api.example.com", destination: "convexCloud", canonical: true },
+          { domain: "http.example.com", destination: "convexSite", canonical: false },
+          { domain: "second.example.com", destination: "convexSite", canonical: true },
+        ],
+      }),
+      calls: TEAM_TOKEN_CALLS.slice(1, 3),
+      url: "https://http.example.com",
+    },
+  ];
+  for (const { name, input, calls, url } of plans) {
+    test.concurrent(`plans a deploy to ${name}`, () => withHookRun({ ...input, hook: "deploy-plan" }, (run) => {
+      expect(run.calls).toEqual(calls);
+      expect(run.stdout).toBe(`{"deploy":true,"url":"${url}"}\n`);
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+  }
+
+  const previewOf = (name: string, previewIdentifier: string) =>
+    `{"name":"${name}","deploymentType":"preview","reference":"preview/pr-42","deploymentUrl":"https://${name}.convex.cloud","kind":"cloud"${previewIdentifier}}`;
+  const previewing: HookInput = {
+    ...withConvex(TEAM_TOKEN_DEPLOY, { [`GET https://calm-newt-1.convex.cloud/api/v1/get_canonical_urls`]: ok({ convexCloudUrl: "https://calm-newt-1.convex.cloud", convexSiteUrl: "https://calm-newt-1.convex.site" }) }),
+    hook: "deploy-plan",
+    environment: { ...TEAM_TOKEN_JOB, JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: contextFor({ type: "PULL_REQUEST", id: "42", destinationBranch: "main" }) },
+    files: filesOf({ ...DEPLOYING, previews: true, backend: { ...DEPLOYING.backend, environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }) } }),
+  };
+
+  test.concurrent("finds a pull request's preview deployment by its identifier", () => withHookRun(withConvex(previewing, {
+    [LIST_DEPLOYMENTS]: { status: 200, body: `[${[previewOf("other-1", ""), previewOf("other-2", ',"previewIdentifier":null'), previewOf("calm-newt-1", ',"previewIdentifier":"pr-42"')].join(",")}]` },
+  }), (run) => {
+    expect(run.stderr).toContain('Using preview deployment "pr-42": calm-newt-1\n');
+    expect(run.stdout).toBe('{"deploy":true,"url":"https://calm-newt-1.convex.site"}\n');
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("creates a pull request's preview deployment when none has its identifier", () => withHookRun(withConvex(previewing, {
+    [LIST_DEPLOYMENTS]: { status: 200, body: `[${[previewOf("other-1", ""), previewOf("other-2", ',"previewIdentifier":null')].join(",")}]` },
+    [`POST ${MANAGEMENT}/projects/7/create_deployment`]: { status: 200, body: previewOf("calm-newt-1", ',"previewIdentifier":"pr-42"') },
+  }), (run) => {
+    expect(run.calls).toContain(`POST ${MANAGEMENT}/projects/7/create_deployment (Bearer team-token) {"type":"preview","reference":"pr-42","region":"aws-us-east-1"}`);
+    expect(run.stdout).toBe('{"deploy":true,"url":"https://calm-newt-1.convex.site"}\n');
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+});
+
+describe("get-config", () => {
+  const cicd = '{"cicd":{"deploy":{"verb":"Deploy to","branches":{"main":["latest"]},"previews":false,"sequentially":true},"requiredSecrets":["CONVEX_TEAM_ACCESS_TOKEN"],"runsOnPullRequests":true,"runsOn":"ubuntu-latest"},';
+  const backend = '"backend-convex":{"team":551884,"project":"example","region":"aws-us-east-1",';
+
+  test.concurrent("prints a setting that is null as null", () => withHookRun({ ...TEAM_TOKEN_DEPLOY, hook: "get-config", files: filesOf(COMPLETE_MANIFEST) }, (run) => {
+    expect(run.stdout).toBe(`${cicd}${backend}"environments":{"latest":{"environmentVariables":{},"customDomains":[]}},"clientPackageName":"@example/server-client","afterDeploy":null,"provisionWithJive":null}}\n`);
+    expect(run.stderr).toBe("");
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  test.concurrent("prints each setting that is set", () => withHookRun({
+    ...TEAM_TOKEN_DEPLOY,
+    hook: "get-config",
+    files: filesOf({ ...DEPLOYING, backend: { ...DEPLOYING.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
+  }, (run) => {
+    expect(run.stdout).toBe(`${cicd}${backend}"environments":{"latest":{"environmentVariables":{"GREETING":{"value":"hello"}},"customDomains":[]}},"clientPackageName":"@example/server-client","afterDeploy":{"function":"deploys:record"},"provisionWithJive":{"serverUrl":"https://api.jive.sh"}}}\n`);
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+});
+
+describe("build", () => {
+  const building: HookInput = { ...TEAM_TOKEN_DEPLOY, hook: "build" };
+  const TYPECHECKED = `["bunx","tsc","--noEmit","-p","convex"] ${TEAM}`;
+  const ADVICE = 'convex.json must set {"codegen": {"staticApi": true, "staticDataModel": true}} so the published client\'s types '
+    + "stand alone, without the backend's source (https://docs.convex.dev/config/convex.json).";
+
+  test.concurrent("typechecks the functions and reaches nothing else", () => withHookRun(building, (run) => {
+    expect(run.calls).toEqual([TYPECHECKED]);
+    expect(run.stderr).toBe("Build complete\n");
+    expect(run.exitCode).toBe(0);
+  }), TIMEOUT_MS);
+
+  const withConvexJson = (text: string): HookInput => ({ ...building, files: { ...building.files, "convex.json": text } });
+  const refusals: ReadonlyArray<{ readonly name: string; readonly input: HookInput; readonly calls: ReadonlyArray<string>; readonly problem: string }> = [
+    { name: "convex.json is missing", input: { ...building, files: Record.remove(building.files, "convex.json") }, calls: [], problem: `convex.json is missing. ${ADVICE}` },
+    {
+      name: "convex.json cannot be read, which is not the same as missing",
+      input: { ...building, files: { ...Record.remove(building.files, "convex.json"), "convex.json/file": "" } },
+      calls: [],
+      problem: "Cannot read convex.json: BadResource: FileSystem.readFile (convex.json)",
+    },
+    { name: "convex.json is not JSON", input: withConvexJson("{"), calls: [], problem: "convex.json cannot be read: Expected a valid JSON string" },
+    { name: "convex.json has no codegen", input: withConvexJson("{}"), calls: [], problem: ADVICE },
+    { name: "convex.json leaves out static data model types", input: withConvexJson('{"codegen":{"staticApi":true}}'), calls: [], problem: ADVICE },
+    { name: "convex.json turns static API types off", input: withConvexJson('{"codegen":{"staticApi":false,"staticDataModel":true}}'), calls: [], problem: ADVICE },
+    {
+      name: "convex is not a dependency",
+      input: { ...building, files: filesOf({ ...DEPLOYING, fields: { ...DEPLOYING.fields, dependencies: "{}" } }) },
+      calls: [],
+      problem: '"convex" must be in dependencies: the published client declares it as a peer dependency with the same range',
+    },
+    {
+      name: "the package has no dependencies",
+      input: { ...building, files: filesOf({ ...DEPLOYING, fields: Record.remove(DEPLOYING.fields, "dependencies") }) },
+      calls: [],
+      problem: '"convex" must be in dependencies: the published client declares it as a peer dependency with the same range',
+    },
+    {
+      name: "the functions do not typecheck",
+      input: withCommand(building, "tsc", 2, "convex/deploys.ts(1,1): error TS1\n"),
+      calls: [TYPECHECKED],
+      problem: "Could not typecheck the Convex functions: `bunx tsc` exited with code 2",
+    },
+  ];
+  for (const { name, input, calls, problem } of refusals) {
+    test.concurrent(`fails when ${name}`, () => withHookRun(input, (run) => {
+      expect(run.calls).toEqual(calls);
+      expect(run.stderr).toEndWith(`✗ ${problem}\n`);
+      expect(run.exitCode).toBe(1);
+    }), TIMEOUT_MS);
+  }
+});
+
+describe("the hooks that do nothing", () => {
+  const nothing: ReadonlyArray<{ readonly hook: string; readonly says: string }> = [
+    { hook: "audit", says: "Nothing to audit\n" },
+    { hook: "upload-artifacts", says: "Nothing to upload for example/server\n" },
+  ];
+  for (const { hook, says } of nothing) {
+    test.concurrent(`${hook} reaches nothing`, () => withHookRun({ ...TEAM_TOKEN_DEPLOY, hook }, (run) => {
+      expect(run.calls).toEqual([]);
+      expect(run.stdout).toBe("");
+      expect(run.stderr).toBe(says);
+      expect(run.exitCode).toBe(0);
+    }), TIMEOUT_MS);
+  }
+});

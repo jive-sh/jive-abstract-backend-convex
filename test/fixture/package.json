@@ -13,7 +13,8 @@
     "jive:cicd:deploy": "jive-backend-convex cicd deploy"
   },
   "dependencies": {
-    "convex": "1.48.0"
+    "convex": "1.48.0",
+    "effect": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22",

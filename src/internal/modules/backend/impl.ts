@@ -1,6 +1,7 @@
-import { Effect, Option, Redacted, pipe } from "effect";
+import { Array as Arr, Effect, Option, Record, Redacted, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import type { PipelineContext } from "jive-abstract-library";
+import { jobVariables } from "../../common/job-variables";
 import { BACKEND_CONVEX_KEY, DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, type CustomDomain, type EnvironmentConfig, type PackageJson, type RequestDestination } from "../../public/manifest";
 import { ConvexCredential } from "../convex-credential/interface";
 import type { ConvexDeployment } from "../convex-management-api/interface";
@@ -24,8 +25,8 @@ export class BackendImpl extends implementing(backendModules.Backend)
   *url(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<string, string> {
     const packageJson = yield* this.dependencies.Package.load();
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, ...input });
-    const siteDomain = config.customDomains.find((domain) => domain.destination === "convexSite");
-    if (siteDomain !== undefined) return `https://${siteDomain.domain}`;
+    const maybeSiteDomain = Arr.findFirst(config.customDomains, (domain) => domain.destination === "convexSite");
+    if (Option.isSome(maybeSiteDomain)) return `https://${maybeSiteDomain.value.domain}`;
     return (yield* this.dependencies.ConvexDeploymentApi.getCanonicalUrls(deployment)).convexSite;
   }
 
@@ -41,9 +42,9 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, environment, context });
 
     yield* Effect.log(`Environment variables on ${deployment.name}:`);
-    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: process.env });
+    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: jobVariables(process.env) });
 
-    const afterDeploy = Option.fromNullishOr(backend.afterDeploy).pipe(Option.map((after) => after.function));
+    const afterDeploy = Option.map(backend.afterDeploy, (after) => after.function);
     yield* ConvexCredential.$match(credential, {
       TeamAccessToken: () => effunct(this.pushFunctionsWithMintedKey.bind(this))({ deployment, environment, context, afterDeploy }),
       DeployKey: ({ key }) => effunct(this.pushFunctions.bind(this))({ deployKey: key, environment, context, afterDeploy }),
@@ -69,10 +70,11 @@ export class BackendImpl extends implementing(backendModules.Backend)
     readonly context: PipelineContext;
   }): EffectGen<{ readonly deployment: ConvexDeployment; readonly config: EnvironmentConfig }, string> {
     const backend = input.packageJson.jive[BACKEND_CONVEX_KEY];
-    const config = backend.environments[input.environment];
-    if (config === undefined) {
+    const maybeConfig = Record.get(backend.environments, input.environment);
+    if (Option.isNone(maybeConfig)) {
       return yield* Effect.fail(`jive.${BACKEND_CONVEX_KEY}.environments has no entry for "${input.environment}"`);
     }
+    const config = maybeConfig.value;
     const target = deploymentTargetFor(input.environment, input.context);
     const credential = yield* this.dependencies.ConvexCredential.current();
     if (credential._tag === "DeployKey") {
@@ -185,17 +187,17 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const statuses = yield* management.listCustomDomains(deployment);
     const current = yield* this.dependencies.ConvexDeploymentApi.getCanonicalUrls(deployment);
     for (const destination of DESTINATIONS) {
-      const canonical = declared.find((d) => d.canonical && d.destination === destination);
-      const verified = canonical !== undefined
-        && statuses.some((s) => s.domain === canonical.domain && s.destination === destination && s.verified);
-      if (canonical !== undefined && !verified) {
+      const maybeCanonical = Option.map(Arr.findFirst(declared, (d) => d.canonical && d.destination === destination), (d) => d.domain);
+      const maybeVerified = Option.filter(maybeCanonical, (domain) => statuses.some((s) => s.domain === domain && s.destination === destination && s.verified));
+      if (Option.isSome(maybeCanonical) && Option.isNone(maybeVerified)) {
+        const domain = maybeCanonical.value;
         yield* Effect.logWarning(
-          `${canonical.domain} is not verified yet, so ${destination} keeps Convex's default URL. Create a CNAME from `
-          + `${canonical.domain} to convex.domains and the TXT record at _convex_domains.${canonical.domain} that the Convex `
+          `${domain} is not verified yet, so ${destination} keeps Convex's default URL. Create a CNAME from `
+          + `${domain} to convex.domains and the TXT record at _convex_domains.${domain} that the Convex `
           + `dashboard shows; the next deploy after verification makes it canonical.`,
         );
       }
-      const wanted = verified ? Option.some(`https://${canonical.domain}`) : Option.none<string>();
+      const wanted = Option.map(maybeVerified, (domain) => `https://${domain}`);
       const currentUrl = destination === "convexCloud" ? current.convexCloud : current.convexSite;
       const isDefault = /\.convex\.(cloud|site)$/.test(new URL(currentUrl).hostname);
       const unchanged = Option.match(wanted, { onNone: () => isDefault, onSome: (url) => url === currentUrl });

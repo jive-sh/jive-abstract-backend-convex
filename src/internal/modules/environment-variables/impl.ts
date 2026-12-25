@@ -1,5 +1,6 @@
-import { Effect } from "effect";
+import { Effect, Option, Record } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
+import type { JobVariables } from "../../common/job-variables";
 import type { EnvironmentVariable } from "../../public/manifest";
 import type { ConvexDeployment } from "../convex-management-api/interface";
 import { backendModules } from "../index";
@@ -12,7 +13,7 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
   *apply(input: {
     readonly deployment: ConvexDeployment;
     readonly declared: Readonly<Record<string, EnvironmentVariable>>;
-    readonly secrets: Readonly<Record<string, string | undefined>>;
+    readonly secrets: JobVariables;
   }): EffectGen<void, string> {
     const { deployment, declared, secrets } = input;
     const current = yield* Effect.mapError(
@@ -20,12 +21,13 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
       (e) => `${e}\nStopping: without the current list, whether a generate-once key already exists is unknown, and replacing one in use is unrecoverable.`,
     );
 
+    const isCurrent = (name: string, value: string) => Option.contains(Option.fromUndefinedOr(current.get(name)), value);
     const changes = new Map<string, string>();
     const owned = new Set<string>();
     for (const [name, spec] of Object.entries(declared)) {
       if ("value" in spec) {
         owned.add(name);
-        if (current.get(name) === spec.value) {
+        if (isCurrent(name, spec.value)) {
           yield* Effect.log(`  ${name}: unchanged`);
         } else {
           changes.set(name, spec.value);
@@ -36,14 +38,14 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
 
       if ("fromSecret" in spec) {
         owned.add(name);
-        const value = secrets[spec.fromSecret];
-        if (value === undefined || value === "") {
+        const maybeSecret = Record.get(secrets, spec.fromSecret);
+        if (Option.isNone(maybeSecret)) {
           return yield* Effect.fail(`${name} comes from the secret ${spec.fromSecret}, which this job does not have`);
         }
-        if (current.get(name) === value) {
+        if (isCurrent(name, maybeSecret.value)) {
           yield* Effect.log(`  ${name}: unchanged (from ${spec.fromSecret})`);
         } else {
-          changes.set(name, value);
+          changes.set(name, maybeSecret.value);
           yield* Effect.log(`  ${name}: ${current.has(name) ? "updating" : "setting"} from ${spec.fromSecret}`);
         }
         continue;
@@ -55,7 +57,10 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
       if (present.length === written.length) {
         yield* Effect.log(`  ${written.join(", ")}: already generated, leaving alone`);
       } else if (present.length === 0) {
-        const generated = yield* Effect.promise(() => generateVariables(name, spec.generateOnce));
+        const generated = yield* Effect.tryPromise({
+          try: () => generateVariables(name, spec.generateOnce),
+          catch: (cause) => `Could not generate ${written.join(", ")}: ${String(cause)}`,
+        });
         generated.forEach((value, variable) => changes.set(variable, value));
         yield* Effect.log(`  ${written.join(", ")}: absent, generated. This deployment holds the only copy.`);
       } else {

@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Option, Schema, pipe } from "effect";
+import { Effect, FileSystem, Option, Record, Schema, pipe } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
 import { ensureNpm, planNpmRelease, publishPackage, releaseDistTag, releaseVersion, type DeployPlan, type PipelineContext } from "jive-abstract-library";
@@ -14,11 +14,19 @@ const GENERATED_FILES = ["api.js", "api.d.ts", "dataModel.d.ts"] as const;
 const PROVIDER_HOSTS = { Github: "github.com", Gitlab: "gitlab.com" } as const satisfies Record<PipelineContext["provider"], string>;
 
 const ConvexJson = Schema.Struct({
-  codegen: Schema.optionalKey(Schema.Struct({
-    staticApi: Schema.optionalKey(Schema.Boolean),
-    staticDataModel: Schema.optionalKey(Schema.Boolean),
+  codegen: Schema.OptionFromOptionalKey(Schema.Struct({
+    staticApi: Schema.OptionFromOptionalKey(Schema.Boolean),
+    staticDataModel: Schema.OptionFromOptionalKey(Schema.Boolean),
   })),
 });
+
+/** The backend's own range of `convex`, which its client declares as a peer dependency. */
+function convexRangeOf(packageJson: PackageJson): Effect.Effect<string, string> {
+  return Option.match(Option.flatMap(packageJson.dependencies, (dependencies) => Record.get(dependencies, "convex")), {
+    onNone: () => Effect.fail(`"convex" must be in dependencies: the published client declares it as a peer dependency with the same range`),
+    onSome: Effect.succeed,
+  });
+}
 
 /** The registry the client publishes to, when the manifest names one rather than using npm's configured registry. */
 function registryOf(packageJson: PackageJson): Option.Option<string> {
@@ -57,19 +65,17 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     const fs = this.getDependency(FileSystem.FileSystem);
     const text = yield* pipe(
       fs.readFileString(CONVEX_CONFIG_FILE),
-      Effect.mapError(() => `${CONVEX_CONFIG_FILE} is missing. ${this.staticCodegenAdvice()}`),
+      Effect.mapError((e) => e.reason._tag === "NotFound"
+        ? `${CONVEX_CONFIG_FILE} is missing. ${this.staticCodegenAdvice()}`
+        : `Cannot read ${CONVEX_CONFIG_FILE}: ${e.message}`),
     );
     const config = yield* pipe(
       Schema.decodeUnknownEffect(Schema.fromJsonString(ConvexJson))(text),
       Effect.mapError((e) => `${CONVEX_CONFIG_FILE} cannot be read: ${e.message}`),
     );
-    if (config.codegen?.staticApi !== true || config.codegen.staticDataModel !== true) {
-      return yield* Effect.fail(this.staticCodegenAdvice());
-    }
-    const convexRange = Option.flatMap(packageJson.dependencies, (dependencies) => Option.fromNullishOr(dependencies["convex"]));
-    if (Option.isNone(convexRange)) {
-      return yield* Effect.fail(`"convex" must be in dependencies: the published client declares it as a peer dependency with the same range`);
-    }
+    const isStatic = Option.exists(config.codegen, ({ staticApi, staticDataModel }) => Option.contains(staticApi, true) && Option.contains(staticDataModel, true));
+    if (!isStatic) return yield* Effect.fail(this.staticCodegenAdvice());
+    yield* convexRangeOf(packageJson);
   }
 
   *plan(input: {
@@ -97,10 +103,7 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     const generatedDir = resolve(packageDir, "_generated");
     const version = releaseVersion(packageJson.version, environment, context.sourceCommitSha);
     const distTag = releaseDistTag(environment, context.sourceCommitSha);
-    const convexRange = Option.getOrElse(
-      Option.flatMap(packageJson.dependencies, (dependencies) => Option.fromNullishOr(dependencies["convex"])),
-      () => "*",
-    );
+    const convexRange = yield* convexRangeOf(packageJson);
 
     const write = (path: string, text: string) =>
       Effect.mapError(fs.writeFileString(path, text), (e) => `Cannot write ${path}: ${e.message}`);
@@ -125,7 +128,7 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
       exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
       peerDependencies: { convex: convexRange },
       ...Option.match(packageJson.publishConfig, { onNone: () => ({}), onSome: (publishConfig) => ({ publishConfig }) }),
-    }, null, 2)}\n`);
+    })}\n`);
 
     yield* Effect.log(`Publishing the client ${packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName}@${version} under "${distTag}" (Convex URL ${urls.convexCloud})`);
     yield* ensureNpm();

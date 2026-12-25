@@ -26,4 +26,4 @@ export const layerLive = pipe(
   Layer.provideMerge(BunFileSystem.layer),
   Layer.provideMerge(BunPath.layer),
   Layer.provideMerge(FetchHttpClient.layer),
-) satisfies Layer.Layer<any, any, never>;
+) satisfies Layer.Layer<never, unknown, never>;

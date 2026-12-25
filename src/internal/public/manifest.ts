@@ -1,5 +1,5 @@
-import { Schema } from "effect";
-import { PREVIEW_ENVIRONMENT, ProvisionWithJiveSchema, isEnvironment, makeJivePackageJsonSchema } from "jive-abstract-library";
+import { Array as Arr, Option, Schema, SchemaTransformation, pipe } from "effect";
+import { PREVIEW_ENVIRONMENT, ProvisionWithJiveSchema, isEnvironment, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 
 /**
  * The shape a Convex backend package's package.json must have: the fields every Jive package has, plus the
@@ -21,38 +21,44 @@ export const DEPLOY_KEY_SECRET = "CONVEX_DEPLOY_KEY";
 export type ConvexCredentialSecret = typeof TEAM_ACCESS_TOKEN_SECRET | typeof DEPLOY_KEY_SECRET;
 const CREDENTIAL_SECRETS: ReadonlyArray<ConvexCredentialSecret> = [TEAM_ACCESS_TOKEN_SECRET, DEPLOY_KEY_SECRET];
 
+/** The secrets the pipeline passes to the package's hooks; a manifest that leaves the list out names none. */
+function requiredSecretsOf(cicd: CicdConfig): ReadonlyArray<string> {
+  return Option.getOrElse(Option.fromUndefinedOr(cicd.requiredSecrets), () => []);
+}
+
 /** The credential secrets a package lists; a valid manifest lists exactly one. */
-export function listedCredentialSecrets(requiredSecrets: ReadonlyArray<string> | undefined): ReadonlyArray<ConvexCredentialSecret> {
-  return CREDENTIAL_SECRETS.filter((secret) => (requiredSecrets ?? []).includes(secret));
+export function listedCredentialSecrets(cicd: CicdConfig): ReadonlyArray<ConvexCredentialSecret> {
+  const requiredSecrets = requiredSecretsOf(cicd);
+  return CREDENTIAL_SECRETS.filter((secret) => requiredSecrets.includes(secret));
 }
 
 /**
  * Words Convex refuses as a deployment reference (Management API, `PlatformUpdateDeploymentArgs.reference`).
  * An environment's deployment reference is its name in lowercase, so these cannot be environment names.
  */
-const CONVEX_RESERVED_REFERENCES = [
+const CONVEX_RESERVED_REFERENCES: ReadonlyArray<string> = [
   "prod", "dev", "cloud", "local", "default", "name", "new", "existing", "deployment", "preview",
-] as const;
+];
 
 /**
  * Convex's rule for a deployment reference, applied to the lowercased environment name. `/` is allowed by
  * Convex but not here, since it would let `a/b` and a branch-like name collide with preview references.
  */
-export function deploymentReferenceProblem(environment: string): string | undefined {
+function deploymentReferenceProblem(environment: string): Option.Option<string> {
   const reference = environment.toLowerCase();
   if (!/^[a-z0-9-]{3,100}$/.test(reference)) {
-    return `"${environment}" cannot name a Convex deployment: lowercased, it must be 3 to 100 letters, digits or "-"`;
+    return Option.some(`"${environment}" cannot name a Convex deployment: lowercased, it must be 3 to 100 letters, digits or "-"`);
   }
-  if ((CONVEX_RESERVED_REFERENCES as ReadonlyArray<string>).includes(reference)) {
-    return `"${environment}" is a word Convex reserves for deployment references`;
+  if (CONVEX_RESERVED_REFERENCES.includes(reference)) {
+    return Option.some(`"${environment}" is a word Convex reserves for deployment references`);
   }
   if (/^[a-z]+-[a-z]+-[0-9]+$/.test(reference)) {
-    return `"${environment}" looks like a Convex deployment name (like happy-otter-123), which Convex refuses as a reference`;
+    return Option.some(`"${environment}" looks like a Convex deployment name (like happy-otter-123), which Convex refuses as a reference`);
   }
   if (reference.startsWith("local-")) {
-    return `"${environment}" starts with "local-", which Convex refuses as a reference`;
+    return Option.some(`"${environment}" starts with "local-", which Convex refuses as a reference`);
   }
-  return undefined;
+  return Option.none();
 }
 
 const EnvironmentVariableName = Schema.NonEmptyString.check(
@@ -123,6 +129,12 @@ const EnvironmentConfig = Schema.Struct({
 });
 export type EnvironmentConfig = typeof EnvironmentConfig.Type;
 
+const AfterDeploy = Schema.Struct({
+  function: Schema.NonEmptyString.annotate({
+    description: 'A Convex function, e.g. "deploys:record", run after every push with {"sourceCommitSha": string, "environment": string}. May be internal.',
+  }),
+});
+
 /** The `jive["backend-convex"]` block. */
 export const BackendConvexSchema = Schema.Struct({
   team: Schema.Int.check(Schema.isGreaterThan(0)).annotate({
@@ -142,11 +154,11 @@ export const BackendConvexSchema = Schema.Struct({
   ).annotate({
     description: 'npm name the generated client is published under, e.g. "@example/server-client". Callers install it to get the typed `api` and the deployment URL.',
   }),
-  afterDeploy: Schema.NullOr(Schema.Struct({
-    function: Schema.NonEmptyString.annotate({
-      description: 'A Convex function, e.g. "deploys:record", run after every push with {"sourceCommitSha": string, "environment": string}. May be internal.',
-    }),
-  })).annotate({ description: "A function to run once the push succeeds, or null for none." }),
+  // `Schema.OptionFromNullOr` spelled out, since a description on the Option never reaches the generated JSON Schema.
+  afterDeploy: pipe(
+    Schema.NullOr(AfterDeploy).annotate({ description: "A function to run once the push succeeds, or null for none." }),
+    Schema.decodeTo(Schema.Option(AfterDeploy), SchemaTransformation.optionFromNullOr()),
+  ),
   /**
    * The client publish's provisioning, the same setting as a library's `jive.library.provisionWithJive`: null
    * publishes as before; `{ serverUrl }` has the deploy ask that Jive server to provision the client package
@@ -162,7 +174,8 @@ function environmentsProblems(
   previews: boolean,
 ): ReadonlyArray<string> {
   const problems: Array<string> = [];
-  const names = Object.keys(backend.environments);
+  const environments = Object.entries(backend.environments);
+  const names = environments.map(([name]) => name);
   const expected = [...deployTargets, ...(previews ? ["Preview"] : [])];
 
   for (const target of expected) {
@@ -173,18 +186,16 @@ function environmentsProblems(
   }
 
   const seen = new Map<string, string>();
-  for (const name of names) {
+  for (const [name, config] of environments) {
     const lower = name.toLowerCase();
-    const clash = seen.get(lower);
-    if (clash !== undefined) problems.push(`environments "${clash}" and "${name}" would share one Convex deployment`);
+    const maybeClash = Option.fromUndefinedOr(seen.get(lower));
+    if (Option.isSome(maybeClash)) problems.push(`environments "${maybeClash.value}" and "${name}" would share one Convex deployment`);
     seen.set(lower, name);
 
-    const config = backend.environments[name]!;
     if (isEnvironment(name, PREVIEW_ENVIRONMENT)) {
       if (config.customDomains.length > 0) problems.push(`"${name}" cannot have custom domains: there is one preview deployment per pull request`);
     } else {
-      const referenceProblem = deploymentReferenceProblem(name);
-      if (referenceProblem !== undefined) problems.push(referenceProblem);
+      problems.push(...Option.toArray(deploymentReferenceProblem(name)));
     }
 
     for (const destination of ["convexCloud", "convexSite"] as const) {
@@ -238,16 +249,16 @@ export const PackageJsonSchema = makeJivePackageJsonSchema({ [BACKEND_CONVEX_KEY
   Schema.makeFilter((packageJson) => {
     const { cicd } = packageJson.jive;
     const backend = packageJson.jive[BACKEND_CONVEX_KEY];
-    const credentials = listedCredentialSecrets(cicd.requiredSecrets);
+    const credentials = listedCredentialSecrets(cicd);
     const problems = [
       ...environmentsProblems(backend, [...new Set(Object.values(cicd.deploy.branches).flat())], cicd.deploy.previews),
       ...(credentials.length === 1
         ? []
         : [`jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`]),
-      ...(credentials[0] === DEPLOY_KEY_SECRET ? deployKeyProblems(backend, cicd.deploy.previews) : []),
-      ...unlistedSecretProblems(backend, cicd.requiredSecrets ?? []),
+      ...(Option.contains(Arr.head(credentials), DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, cicd.deploy.previews) : []),
+      ...unlistedSecretProblems(backend, requiredSecretsOf(cicd)),
     ];
-    return problems.length === 0 ? undefined : problems.join("\n");
+    return problems.length === 0 ? true : problems.join("\n");
   }),
 );
 export type PackageJson = typeof PackageJsonSchema.Type;

@@ -4,14 +4,17 @@ import type { EffectGen } from "effective-modules";
 /** Which Convex API a request goes to, by its Authorization scheme: the Management API takes `Bearer <team token>`, a deployment's own API `Convex <team token or deploy key>`. */
 export type ConvexAuthScheme = "Bearer" | "Convex";
 
-export interface ConvexRequest {
-  readonly method: "GET" | "POST";
+/** A call to Convex. `body` is sent as JSON; a POST without one is a call its URL says everything about. */
+export type ConvexRequest = {
   readonly url: string;
   readonly auth: ConvexAuthScheme;
-  readonly body?: unknown;
   /** What the call does, for error messages, e.g. `create deployment "production"`. */
   readonly purpose: string;
-}
+} & (
+  | { readonly method: "GET" }
+  | { readonly method: "POST" }
+  | { readonly method: "POST"; readonly body: object }
+);
 
 export interface IConvexHttp {
   /**

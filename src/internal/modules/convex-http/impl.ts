@@ -1,5 +1,5 @@
-import { Effect, Option, Redacted, Schema, SchemaIssue, pipe } from "effect";
-import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
+import { Effect, Option, Redacted, Schema, SchemaIssue, flow, pipe } from "effect";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET } from "../../public/manifest";
 import { ConvexCredential } from "../convex-credential/interface";
@@ -8,23 +8,29 @@ import type { ConvexRequest, IConvexHttp } from "./interface";
 
 const formatSchemaError = SchemaIssue.makeFormatterDefault();
 
+const JsonText = Schema.fromJsonString(Schema.Unknown);
+
+/** What Convex answered, whatever the status. */
+interface Reply {
+  readonly status: number;
+  readonly text: string;
+}
+
 export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
   .uses(backendModules.ConvexCredential, HttpClient.HttpClient)
   implements IConvexHttp {
   *send<A>(request: ConvexRequest, response: Schema.Codec<A, unknown, never, never>): EffectGen<A, string> {
-    const reply = yield* this.execute(request, { absentOn404: false });
-    if (Option.isNone(reply)) return yield* Effect.fail(`Could not ${request.purpose}: Convex answered 404`);
-    return yield* this.decode(request, reply.value, response);
+    return yield* this.decode(request, yield* this.execute(request), response);
   }
 
   *sendWithoutReply(request: ConvexRequest): EffectGen<void, string> {
-    yield* this.execute(request, { absentOn404: false });
+    yield* this.accepted(request, yield* this.execute(request));
   }
 
   *find<A>(request: ConvexRequest, response: Schema.Codec<A, unknown, never, never>): EffectGen<Option.Option<A>, string> {
-    const reply = yield* this.execute(request, { absentOn404: true });
-    if (Option.isNone(reply)) return Option.none();
-    return Option.some(yield* this.decode(request, reply.value, response));
+    const reply = yield* this.execute(request);
+    if (reply.status === 404) return Option.none();
+    return Option.some(yield* this.decode(request, reply, response));
   }
 
   /**
@@ -43,35 +49,39 @@ export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
     });
   }
 
-  /** Returns the reply's text, or none for a 404 when the caller treats that as absence. */
-  private *execute(request: ConvexRequest, options: { readonly absentOn404: boolean }): EffectGen<Option.Option<string>, string> {
+  private *execute(request: ConvexRequest): EffectGen<Reply, string> {
     const authorization = yield* this.authorization(request);
     const base = pipe(
       request.method === "GET" ? HttpClientRequest.get(request.url) : HttpClientRequest.post(request.url),
       HttpClientRequest.setHeader("Authorization", Redacted.value(authorization)),
     );
-    const httpRequest = request.body === undefined ? base : HttpClientRequest.bodyJsonUnsafe(base, request.body);
+    const httpRequest = "body" in request ? HttpClientRequest.bodyJsonUnsafe(base, request.body) : base;
 
-    const response: HttpClientResponse.HttpClientResponse = yield* pipe(
+    const response = yield* pipe(
       this.getDependency(HttpClient.HttpClient).execute(httpRequest),
       Effect.mapError((e) => `Could not ${request.purpose}: ${e.message}`),
     );
     const text = yield* pipe(response.text, Effect.mapError((e) => `Could not ${request.purpose}: reading the reply failed: ${e.message}`));
-    if (response.status === 404 && options.absentOn404) return Option.none();
-    if (response.status < 200 || response.status >= 300) {
-      return yield* Effect.fail(`Could not ${request.purpose}: Convex answered ${response.status}: ${text.trim()}`);
-    }
-    return Option.some(text);
+    return { status: response.status, text };
   }
 
-  private *decode<A>(request: ConvexRequest, text: string, schema: Schema.Codec<A, unknown, never, never>): EffectGen<A, string> {
-    const parsed = yield* Effect.try({
-      try: () => JSON.parse(text) as unknown,
-      catch: () => `Could not ${request.purpose}: Convex's reply is not JSON: ${text.slice(0, 200)}`,
-    });
+  /** The text of a reply whose status is a success. */
+  private *accepted(request: ConvexRequest, reply: Reply): EffectGen<string, string> {
+    if (reply.status < 200 || reply.status >= 300) {
+      return yield* Effect.fail(`Could not ${request.purpose}: Convex answered ${reply.status}: ${reply.text.trim()}`);
+    }
+    return reply.text;
+  }
+
+  private *decode<A>(request: ConvexRequest, reply: Reply, schema: Schema.Codec<A, unknown, never, never>): EffectGen<A, string> {
+    const text = yield* this.accepted(request, reply);
     return yield* pipe(
-      Schema.decodeUnknownEffect(schema)(parsed),
-      Effect.catchTag("SchemaError", (e) => Effect.fail(`Could not ${request.purpose}: Convex's reply has an unexpected shape:\n${formatSchemaError(e.issue)}`)),
+      Schema.decodeUnknownEffect(JsonText)(text),
+      Effect.mapError(() => `Could not ${request.purpose}: Convex's reply is not JSON: ${text.slice(0, 200)}`),
+      Effect.flatMap(flow(
+        Schema.decodeUnknownEffect(schema),
+        Effect.mapError((e) => `Could not ${request.purpose}: Convex's reply has an unexpected shape:\n${formatSchemaError(e.issue)}`),
+      )),
     );
   }
 }

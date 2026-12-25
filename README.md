@@ -235,8 +235,9 @@ client API URL), `convexSiteUrl`, and `deployment` (`environment`, `sourceCommit
 ## Developing this abstract
 
 `bun run jive:cicd:build` builds and installs the CLI locally; `bun run jive:cicd:audit` typechecks and runs
-the unit tests in `src`, which reach Convex and npm only through fakes. CI runs nothing else, because this repo is
-a library and its pipeline holds no Convex credential. `bun run test:e2e`, run by hand only, runs every hook of the
+the unit tests in `src` and `test/hooks.test.ts`, which reach Convex and npm only through fakes. `test/hooks.test.ts`
+runs each hook as the pipeline does and pins every request and command it makes, in order, and where it stops when a
+step fails. CI runs nothing else, because this repo is a library and its pipeline holds no Convex credential. `bun run test:e2e`, run by hand only, runs every hook of the
 built CLI against `test/fixture` on a throwaway Convex project in the fixture's real team (deleted afterwards) and publishes the fixture's client to a registry the test serves
 itself. It needs `CONVEX_TEAM_ACCESS_TOKEN` for the fixture's team. After the team-token hooks it covers the deploy-key
 path live: it creates a production deployment with reference `latest` in the throwaway project, mints a production

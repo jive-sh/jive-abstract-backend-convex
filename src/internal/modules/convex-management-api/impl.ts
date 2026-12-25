@@ -1,4 +1,4 @@
-import { Effect, Option, Redacted, Schema } from "effect";
+import { Array as Arr, Effect, Option, Redacted, Schema } from "effect";
 import { implementing, type EffectGen } from "effective-modules";
 import { CONVEX_MANAGEMENT_API_URL, DEPLOY_KEY_LIFETIME_MINUTES } from "../../common/constants";
 import type { RequestDestination } from "../../public/manifest";
@@ -13,7 +13,7 @@ const Deployment = Schema.Struct({
   name: Schema.String,
   deploymentType: Schema.String,
   reference: Schema.String,
-  previewIdentifier: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  previewIdentifier: Schema.OptionFromOptionalNullOr(Schema.String),
   deploymentUrl: Schema.String,
   kind: Schema.String,
 });
@@ -23,7 +23,7 @@ const CustomDomains = Schema.Struct({
   domains: Schema.Array(Schema.Struct({
     domain: Schema.String,
     requestDestination: Schema.Literals(["convexCloud", "convexSite"]),
-    verificationTime: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    verificationTime: Schema.OptionFromOptionalNullOr(Schema.Number),
   })),
 });
 
@@ -40,7 +40,7 @@ function matchesTarget(deployment: Deployment, target: DeploymentTarget): boolea
   return target._tag === "Production"
     ? deployment.deploymentType === "prod" && deployment.reference === target.reference
     // Convex rewrites a preview's reference (`pr-1` becomes `preview/pr-1`) but keeps the identifier it was given.
-    : deployment.deploymentType === "preview" && deployment.previewIdentifier === target.previewIdentifier;
+    : deployment.deploymentType === "preview" && Option.contains(deployment.previewIdentifier, target.previewIdentifier);
 }
 
 export class ConvexManagementApiImpl extends implementing(backendModules.ConvexManagementApi)
@@ -92,8 +92,9 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
       purpose: `list the deployments of project "${project.slug}"`,
     }, Schema.Array(Deployment));
 
-    const existing = deployments.find((deployment) => matchesTarget(deployment, target));
-    if (existing !== undefined) {
+    const maybeExisting = Arr.findFirst(deployments, (deployment) => matchesTarget(deployment, target));
+    if (Option.isSome(maybeExisting)) {
+      const existing = maybeExisting.value;
       yield* Effect.log(`Using ${describeTarget(target)}: ${existing.name}`);
       return { name: existing.name, cloudUrl: existing.deploymentUrl };
     }
@@ -143,7 +144,7 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
     return domains.map((domain) => ({
       domain: domain.domain,
       destination: domain.requestDestination,
-      verified: domain.verificationTime !== undefined && domain.verificationTime !== null,
+      verified: Option.isSome(domain.verificationTime),
     }));
   }
 
