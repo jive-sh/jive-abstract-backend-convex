@@ -4,7 +4,11 @@
   "extends": "jive-abstract-library/tsconfig.json",
   "compilerOptions": {
     // Convex's runtime has the web's fetch, Request, Response and crypto.
-    "lib": ["ESNext", "DOM"]
+    "lib": ["ESNext", "DOM"],
+    // Convex writes names nothing uses into a component's convex/components/*/_generated, which the functions import, so no
+    // setting leaves it out of the type check. The audit's lint finds unused names in every other file.
+    "noUnusedLocals": false,
+    "noUnusedParameters": false
   },
   // Every TypeScript file of the backend, wherever it is: its functions, tests and scripts.
   "include": ["${configDir}/**/*"],

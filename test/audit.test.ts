@@ -64,7 +64,26 @@ describe("audit", () => {
     TIMEOUT_MS,
   );
 
+  test.concurrent(
+    "passes a component whose files Convex generated with names nothing uses",
+    async () => {
+      const backend = await newBackend("generated-component");
+      const generated = join(backend, "convex/components/counter/_generated");
+      mkdirSync(generated, { recursive: true });
+      writeFileSync(join(generated, "dataModel.ts"), 'import type { AnyDataModel } from "convex/server";\n\nexport type TableNames = string;\n');
+      const { exitCode, output } = await audit(backend);
+      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
+    },
+    TIMEOUT_MS,
+  );
+
   const mistakes: ReadonlyArray<{ readonly name: string; readonly file: string; readonly text: string; readonly says: ReadonlyArray<string> }> = [
+    {
+      name: "a name nothing uses in a function, which only the lint looks for",
+      file: "convex/broken.ts",
+      text: 'import { Option } from "effect";\n\nexport const broken = (unused: number) => 1;\n',
+      says: ["'Option'", "'unused'", "✗ bun lint failed"],
+    },
     {
       name: "a null in a function",
       file: "convex/broken.ts",

@@ -150,7 +150,8 @@ backend: the type check, the test files a change can affect, the lint that bans 
 Every check runs whatever the others find, and the audit ends by listing each that failed. A backend needs:
 
 - the `tsconfig.json` [above](#extending-it). It extends the library's strict settings, adds the web's types, which Convex's
-  runtime has, and covers every TypeScript file of the backend: its functions, tests and scripts. In a Bun workspace it also
+  runtime has, and covers every TypeScript file of the backend: its functions, tests and scripts. It leaves names nothing
+  uses to the lint, since Convex writes some into the files it generates for a component. In a Bun workspace it also
   sets `"compilerOptions": { "preserveSymlinks": false }`, and the audit fails saying so without it.
   `convex/tsconfig.json` stays as Convex wrote it: `build` type-checks the functions with it, as `convex deploy` does.
 - its code formatted with the library's settings. The audit names each file that isn't, and prints the command that formats
