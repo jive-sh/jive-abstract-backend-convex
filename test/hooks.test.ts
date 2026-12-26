@@ -316,27 +316,6 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
     problem: "Cannot resolve npm@^11.5.1:\nno npm",
   },
   {
-    name: "Jive refuses to provision the client, before anything is packed or published",
-    input: withCommand(
-      {
-        ...DEPLOY_KEY_DEPLOY,
-        files: filesOf({
-          ...DEPLOYING,
-          requiredSecrets: ["CONVEX_DEPLOY_KEY"],
-          backend: { ...DEPLOYING.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' },
-        }),
-      },
-      " provision ",
-      1,
-      "Jive refused\n",
-    ),
-    calls: [
-      ...DEPLOY_KEY_CALLS.slice(0, 9),
-      `["bun","x","@jive-sh/jive@0.26.0","provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"] ${KEY}`,
-    ],
-    problem: "jive could not provision @example/server-client (`jive provision connector-package-registry` exited 1), so nothing was published",
-  },
-  {
     name: "npm cannot pack the client",
     input: withCommand(TEAM_TOKEN_DEPLOY, " pack ", 1, "npm error pack"),
     calls: TEAM_TOKEN_CALLS.slice(0, 15),
@@ -764,23 +743,14 @@ export var Plan;
   );
 
   test.concurrent(
-    "is provisioned by Jive first when the manifest says so",
-    () =>
-      withHookRun(
-        {
-          ...DEPLOY_KEY_DEPLOY,
-          files: filesOf({ ...manifest, backend: { ...manifest.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
-        },
-        (run) => {
-          expect(run.calls.slice(-4, -2)).toEqual([
-            expect.stringContaining('"--version"'),
-            expect.stringContaining(
-              ',"provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"]',
-            ),
-          ]);
-          expect(run.exitCode).toBe(0);
-        },
-      ),
+    "is published as any other when a manifest from before 0.10.0 still says provisionWithJive",
+    () => {
+      const backend = { ...DEPLOYING.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' };
+      return withHookRun({ ...DEPLOY_KEY_DEPLOY, files: filesOf({ ...DEPLOYING, requiredSecrets: ["CONVEX_DEPLOY_KEY"], backend }) }, (run) => {
+        expect(run.calls).toEqual(DEPLOY_KEY_CALLS);
+        expect(run.exitCode).toBe(0);
+      });
+    },
     TIMEOUT_MS,
   );
 });
@@ -896,7 +866,7 @@ describe("get-config", () => {
     () =>
       withHookRun({ ...TEAM_TOKEN_DEPLOY, hook: "get-config", files: filesOf(COMPLETE_MANIFEST) }, (run) => {
         expect(run.stdout).toBe(
-          `${cicd}${backend}"environments":{"latest":{"environmentVariables":{},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":null,"afterDeploy":null,"provisionWithJive":null}}\n`,
+          `${cicd}${backend}"environments":{"latest":{"environmentVariables":{},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":null,"afterDeploy":null}}\n`,
         );
         expect(run.stderr).toBe("");
         expect(run.exitCode).toBe(0);
@@ -913,12 +883,12 @@ describe("get-config", () => {
           hook: "get-config",
           files: filesOf({
             ...DEPLOYING,
-            backend: { ...DEPLOYING.backend, clientExports: '{"file":"choices.ts"}', provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' },
+            backend: { ...DEPLOYING.backend, clientExports: '{"file":"choices.ts"}' },
           }),
         },
         (run) => {
           expect(run.stdout).toBe(
-            `${cicd}${backend}"environments":{"latest":{"environmentVariables":{"GREETING":{"value":"hello"}},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":{"file":"choices.ts"},"afterDeploy":{"function":"deploys:record"},"provisionWithJive":{"serverUrl":"https://api.jive.sh"}}}\n`,
+            `${cicd}${backend}"environments":{"latest":{"environmentVariables":{"GREETING":{"value":"hello"}},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":{"file":"choices.ts"},"afterDeploy":{"function":"deploys:record"}}}\n`,
           );
           expect(run.exitCode).toBe(0);
         },

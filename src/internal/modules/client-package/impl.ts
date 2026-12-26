@@ -160,7 +160,6 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
       outDir: resolve("dist"),
       version,
       distTag,
-      provisionWithJive: packageJson.jive[BACKEND_CONVEX_KEY].provisionWithJive,
     });
   }
 

@@ -1,9 +1,7 @@
 /**
  * Runs every hook but `audit` (test/audit.test.ts) of the built `jive-backend-convex` CLI against the fixture backend in `test/fixture`,
  * on a throwaway Convex project in the fixture's team, which is deleted afterwards. The fixture's client
- * is published to an npm registry this test serves itself, never to npm. The same process plays GitHub's
- * ID-token endpoint and a Jive server's `packages:provision` for the deploy-key run, whose client publish goes
- * through provisioning.
+ * is published to an npm registry this test serves itself, never to npm.
  *
  * Needs CONVEX_TEAM_ACCESS_TOKEN (a token for the fixture's team) and a prior `bun run jive:cicd:build`,
  * which installs the CLI this test runs. Its name is not a test file's, so `bun test` runs it only when named, as
@@ -60,27 +58,17 @@ const PublishRequest = Schema.fromJsonString(
     _attachments: Schema.Record(Schema.String, Schema.Struct({ data: Schema.String })),
   }),
 );
-const ActionCall = Schema.fromJsonString(Schema.Struct({ path: Schema.String, args: Schema.Struct({ packageName: Schema.String }) }));
-/** What the fake Jive server and registry were asked, in order, to check provisioning comes before the publish. */
-const events: Array<string> = [];
 const registry = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
   async fetch(request) {
     const { origin, pathname } = new URL(request.url);
     const path = decodeURIComponent(pathname.slice(1));
-    if (path === "-/github-id-token") return Response.json({ value: "e2e-github-id-token" });
-    if (path === "api/action" && request.method === "POST") {
-      const call = Schema.decodeUnknownSync(ActionCall)(await request.text());
-      events.push(`${call.path} ${call.args.packageName}`);
-      return Response.json({ status: "success", value: { status: "ready" }, logLines: [] });
-    }
     if (request.method === "PUT") {
       const body = Schema.decodeUnknownSync(PublishRequest)(await request.text());
       const entry = Option.getOrElse(publishedPackage(body.name), (): PublishedPackage => ({ distTags: new Map(), tarballs: new Map() }));
       for (const [version, attachment] of Arr.zip(Object.keys(body.versions), Object.values(body._attachments))) {
         entry.tarballs.set(version, Buffer.from(attachment.data, "base64"));
-        events.push(`publish ${body.name}@${version}`);
       }
       for (const [tag, version] of Object.entries(body["dist-tags"])) entry.distTags.set(tag, version);
       published.set(body.name, entry);
@@ -119,8 +107,7 @@ function writeManifest(version: string): void {
 
 /**
  * The fixture as a package deploying with a production deploy key: one environment, `latest`, no previews or
- * custom domains (a deploy key cannot reach the Management API that makes them), and its client publish provisioned
- * by the fake Jive server.
+ * custom domains (a deploy key cannot reach the Management API that makes them).
  */
 function writeDeployKeyManifest(version: string): void {
   const { cicd, "backend-convex": backend } = fixtureManifest.jive;
@@ -138,7 +125,6 @@ function writeDeployKeyManifest(version: string): void {
           customDomains: [],
         },
       },
-      provisionWithJive: Option.some({ serverUrl: registryUrl }),
     },
   });
 }
@@ -428,7 +414,7 @@ test(
 );
 
 test(
-  "with only a production deploy key, the hooks deploy to the key's deployment and the client publish is provisioned first",
+  "with only a production deploy key, the hooks deploy to the key's deployment and publish the client",
   async () => {
     const latest = await post(Deployment, `/projects/${(await findProject()).id}/create_deployment`, { type: "prod", reference: "latest", region });
     const deployKey = await mintProductionDeployKey(latest, "e2e production deploy key");
@@ -440,14 +426,11 @@ test(
       CONVEX_DEPLOY_KEY: deployKey,
       JIVE_DEPLOY_ENVIRONMENT: "latest",
       JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }),
-      ACTIONS_ID_TOKEN_REQUEST_URL: `${registryUrl}/-/github-id-token?api-version=2.0`,
-      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "e2e",
     };
     const plan = await hook("deploy-plan", env);
     expect(plan.exitCode).toBe(0);
     expect(JSON.parse(plan.stdout)).toEqual({ deploy: true, url: latest.deploymentUrl.replace(".convex.cloud", ".convex.site") });
 
-    events.length = 0;
     const { exitCode, stderr } = await hook("deploy", env);
     expect(exitCode).toBe(0);
     expect(stderr).toContain(`the deployment CONVEX_DEPLOY_KEY names`);
@@ -455,7 +438,6 @@ test(
     expect(valueOf(await environmentVariables(latest), "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
     const keys = await get(DeployKeys, `/deployments/${latest.name}/list_deploy_keys`);
     expect(keys.map((key) => key.name).filter((name) => name.startsWith("jive "))).toEqual([]);
-    expect(events).toEqual([`packages:provision ${fixtureClientName}`, `publish ${fixtureClientName}@0.0.3`]);
     expect(publishedUnderTag(fixtureClientName, "latest")).toEqual(Option.some("0.0.3"));
   },
   HOOK_TIMEOUT_MS,

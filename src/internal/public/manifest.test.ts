@@ -83,13 +83,12 @@ test("a deploy key cannot create preview deployments or add custom domains", () 
   expect(decode(previewing).jive.cicd.deploy.previews).toBe(true);
 });
 
-test("provisionWithJive is required: null publishes the client as before, { serverUrl } provisions it first", () => {
-  expect(decode(withBackend({ provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' })).jive["backend-convex"].provisionWithJive).toEqual(
-    Option.some({ serverUrl: "https://api.jive.sh" }),
-  );
-  expect(decode(withBackend({ provisionWithJive: "null" })).jive["backend-convex"].provisionWithJive).toEqual(Option.none());
-  expect(() => decode(withoutBackendField("provisionWithJive"))).toThrow(/provisionWithJive/);
-});
+test.each(["null", '{"serverUrl":"https://api.jive.sh"}'])(
+  "a manifest from before 0.10.0 that still says provisionWithJive is %s decodes, without it",
+  (provisionWithJive) => {
+    expect(decode(withBackend({ provisionWithJive }))).toEqual(decode(COMPLETE_MANIFEST));
+  },
+);
 
 test("afterDeploy is required: null runs nothing, { function } runs that function after the push", () => {
   expect(decode(withBackend({ afterDeploy: '{"function":"deploys:record"}' })).jive["backend-convex"].afterDeploy).toEqual(

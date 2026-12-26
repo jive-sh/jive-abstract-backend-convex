@@ -39,7 +39,6 @@ export const COMPLETE_MANIFEST: ManifestText = {
     clientPackageName: '"@example/server-client"',
     clientExports: "null",
     afterDeploy: "null",
-    provisionWithJive: "null",
   },
 };
 

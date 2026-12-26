@@ -54,7 +54,7 @@ The abstract itself is an ordinary library: it builds and publishes through
   },
   "dependencies": { "convex": "^1.48.0", "effect": "^4.0.0" },
   "devDependencies": {
-    "jive-abstract-backend-convex": "^0.9.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
+    "jive-abstract-backend-convex": "^0.10.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
   },
   "jive": {
     "cicd": {
@@ -81,8 +81,7 @@ The abstract itself is an ordinary library: it builds and publishes through
           ]
         }
       },
-      "afterDeploy": { "function": "deploys:record" },
-      "provisionWithJive": null
+      "afterDeploy": { "function": "deploys:record" }
     }
   }
 }
@@ -114,14 +113,13 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | --- | --- |
 | `team` | Numeric id of the Convex team. The Management API takes ids, not slugs. |
 | `project` | Slug of the project; created with that name on the first deploy (with a team access token; with a deploy key it must exist). |
-| `clientPackageName` | The npm name the client is published under, such as `@example/server-client`. Its version check, its `provisionWithJive` call and its publish all use this name. |
+| `clientPackageName` | The npm name the client is published under, such as `@example/server-client`. Its version check and its publish both use this name. |
 | `clientExports` | `{ "file": "client-exports.ts" }`, a module of the backend whose exports the client passes on ([below](#the-backends-own-exports)), or `null` for none. Required since 0.9.0. |
 | `region` | Region for deployments the abstract creates. An existing deployment never moves. |
 | `environments` | One entry per environment, no more and no fewer; checked when the manifest is read. |
 | `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; `jive.cicd.requiredSecrets` must list the secret (only listed secrets reach the deploy job), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
 | `environments.*.customDomains` | `domain`, `destination` (`convexCloud` for the client API, `convexSite` for HTTP actions, see [custom domains](https://docs.convex.dev/production/custom-domains)) and `canonical`. Must be empty for `Preview`. |
 | `afterDeploy` | A function run after every push with `{ "sourceCommitSha", "environment" }`, or `null`. It may be internal. |
-| `provisionWithJive` | `null` to publish the client as before, or `{ "serverUrl": … }` to have the deploy call that Jive server's `packages:provision` with the job's GitHub OIDC token right before publishing the client; a refusal fails the deploy with the client unpublished (the functions are already pushed). The same setting, and schema, as `jive-abstract-library`'s `jive.library.provisionWithJive`, passed to its `publishPackage`. Needs `id-token: write`, which the deploy job of Jive's reusable pipeline has. |
 
 `generateOnce` types:
 
@@ -324,4 +322,4 @@ built CLI against `test/fixture` on a throwaway Convex project in the fixture's 
 itself. It needs `CONVEX_TEAM_ACCESS_TOKEN` for the fixture's team. After the team-token hooks it covers the deploy-key
 path live: it creates a production deployment with reference `latest` in the throwaway project, mints a production
 deploy key for it with only the actions listed above, and runs `deploy-plan` and `deploy` with only
-`CONVEX_DEPLOY_KEY` set, the client publish going through a fake Jive server's `packages:provision`.
+`CONVEX_DEPLOY_KEY` set.
