@@ -30,8 +30,5 @@ export interface IConvexCredential {
    */
   current(): EffectGen<ConvexCredential, string>;
   /** Which deployment a production deploy key names, asked of Convex with the key alone. */
-  deployKeyDeployment(credential: {
-    readonly key: Redacted.Redacted<string>;
-    readonly deploymentName: string;
-  }): EffectGen<DeployKeyDeployment, string>;
+  deployKeyDeployment(credential: { readonly key: Redacted.Redacted<string>; readonly deploymentName: string }): EffectGen<DeployKeyDeployment, string>;
 }

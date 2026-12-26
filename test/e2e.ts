@@ -51,13 +51,15 @@ interface PublishedPackage {
 }
 const published = new Map<string, PublishedPackage>();
 const publishedPackage = (name: string) => Option.fromUndefinedOr(published.get(name));
-const PublishRequest = Schema.fromJsonString(Schema.Struct({
-  name: Schema.String,
-  "dist-tags": Schema.Record(Schema.String, Schema.String),
-  /** One version, and its one tarball. */
-  versions: Schema.Record(Schema.String, Schema.Unknown),
-  _attachments: Schema.Record(Schema.String, Schema.Struct({ data: Schema.String })),
-}));
+const PublishRequest = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    "dist-tags": Schema.Record(Schema.String, Schema.String),
+    /** One version, and its one tarball. */
+    versions: Schema.Record(Schema.String, Schema.Unknown),
+    _attachments: Schema.Record(Schema.String, Schema.Struct({ data: Schema.String })),
+  }),
+);
 const ActionCall = Schema.fromJsonString(Schema.Struct({ path: Schema.String, args: Schema.Struct({ packageName: Schema.String }) }));
 /** What the fake Jive server and registry were asked, in order, to check provisioning comes before the publish. */
 const events: Array<string> = [];
@@ -87,10 +89,9 @@ const registry = Bun.serve({
     const maybeDocument = publishedPackage(path);
     if (Option.isSome(maybeDocument)) {
       const { distTags, tarballs } = maybeDocument.value;
-      const versions = Object.fromEntries([...tarballs.keys()].map((version) => [
-        version,
-        { name: path, version, dist: { tarball: `${origin}/${path}/-/${version}.tgz` } },
-      ]));
+      const versions = Object.fromEntries(
+        [...tarballs.keys()].map((version) => [version, { name: path, version, dist: { tarball: `${origin}/${path}/-/${version}.tgz` } }]),
+      );
       return Response.json({ name: path, "dist-tags": Object.fromEntries(distTags), versions });
     }
     const slash = path.lastIndexOf("/");
@@ -104,8 +105,7 @@ const registryUrl = registry.url.origin;
 const publishedTarball = (name: string, version: string) =>
   Option.getOrThrow(Option.flatMap(publishedPackage(name), ({ tarballs }) => Option.fromUndefinedOr(tarballs.get(version))));
 /** The version `name`'s dist-tag points at. */
-const publishedUnderTag = (name: string, tag: string) =>
-  Option.flatMap(publishedPackage(name), ({ distTags }) => Option.fromUndefinedOr(distTags.get(tag)));
+const publishedUnderTag = (name: string, tag: string) => Option.flatMap(publishedPackage(name), ({ distTags }) => Option.fromUndefinedOr(distTags.get(tag)));
 
 /** Writes the fixture's package.json with `jive`, at `version`, publishing to the registry above. */
 function writeManifestWith(version: string, jive: PackageJson["jive"]): void {
@@ -131,7 +131,10 @@ function writeDeployKeyManifest(version: string): void {
       project,
       environments: {
         latest: {
-          environmentVariables: { GREETING: { value: "hello from latest" }, CONNECTION_KEY: { generateOnce: { type: "randomBytes", bytes: 32, prefix: "1:" } } },
+          environmentVariables: {
+            GREETING: { value: "hello from latest" },
+            CONNECTION_KEY: { generateOnce: { type: "randomBytes", bytes: 32, prefix: "1:" } },
+          },
           customDomains: [],
         },
       },
@@ -163,7 +166,13 @@ async function mintProductionDeployKey(deployment: Deployment, name: string): Pr
 }
 
 function context(event: object, sourceCommitSha = sha) {
-  return JSON.stringify({ provider: "Github", repository: { owner: "jive-sh", name: "jive-abstract-backend-convex" }, sourceBranch: "main", sourceCommitSha, event });
+  return JSON.stringify({
+    provider: "Github",
+    repository: { owner: "jive-sh", name: "jive-abstract-backend-convex" },
+    sourceBranch: "main",
+    sourceCommitSha,
+    event,
+  });
 }
 
 async function hook(name: string, env: Record<string, string> = {}): Promise<{ exitCode: number; stdout: string; stderr: string }> {
@@ -179,10 +188,7 @@ async function hook(name: string, env: Record<string, string> = {}): Promise<{ e
 }
 
 /** Calls the Management API with the team's token and answers the reply's text. */
-async function management(
-  path: string,
-  request: { readonly method: "GET" | "POST" } | { readonly method: "POST"; readonly body: string },
-): Promise<string> {
+async function management(path: string, request: { readonly method: "GET" | "POST" } | { readonly method: "POST"; readonly body: string }): Promise<string> {
   const response = await fetch(`${MANAGEMENT_API}${path}`, {
     ...request,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -256,8 +262,18 @@ async function latestDeploy(convexUrl: string): Promise<typeof LatestDeploy.Type
 function fileInTarball(tarball: Buffer, path: string): string {
   const tar = gunzipSync(tarball);
   for (let offset = 0; offset + 512 <= tar.length;) {
-    const name = tar.subarray(offset, offset + 100).toString().replace(/\0.*$/s, "");
-    const size = Number.parseInt(tar.subarray(offset + 124, offset + 136).toString().replace(/\0.*$/s, "").trim() || "0", 8);
+    const name = tar
+      .subarray(offset, offset + 100)
+      .toString()
+      .replace(/\0.*$/s, "");
+    const size = Number.parseInt(
+      tar
+        .subarray(offset + 124, offset + 136)
+        .toString()
+        .replace(/\0.*$/s, "")
+        .trim() || "0",
+      8,
+    );
     if (name === `package/${path}`) return tar.subarray(offset + 512, offset + 512 + size).toString();
     offset += 512 + Math.ceil(size / 512) * 512;
   }
@@ -293,132 +309,172 @@ afterAll(async () => {
   }
 }, HOOK_TIMEOUT_MS);
 
-test("get-config prints the validated jive block and nothing else on stdout", async () => {
-  const { exitCode, stdout } = await hook("get-config");
-  expect(exitCode).toBe(0);
-  const PrintedConfig = Schema.fromJsonString(Schema.Struct({ "backend-convex": Schema.Struct({ project: Schema.String }) }));
-  expect(Schema.decodeUnknownSync(PrintedConfig)(stdout)["backend-convex"].project).toBe(project);
-}, HOOK_TIMEOUT_MS);
+test(
+  "get-config prints the validated jive block and nothing else on stdout",
+  async () => {
+    const { exitCode, stdout } = await hook("get-config");
+    expect(exitCode).toBe(0);
+    const PrintedConfig = Schema.fromJsonString(Schema.Struct({ "backend-convex": Schema.Struct({ project: Schema.String }) }));
+    expect(Schema.decodeUnknownSync(PrintedConfig)(stdout)["backend-convex"].project).toBe(project);
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("build checks static codegen and typechecks the functions", async () => {
-  expect((await hook("build")).exitCode).toBe(0);
-}, HOOK_TIMEOUT_MS);
+test(
+  "build checks static codegen and typechecks the functions",
+  async () => {
+    expect((await hook("build")).exitCode).toBe(0);
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("deploy-plan creates the project and Staging deployment and plans a deploy to its HTTP actions URL", async () => {
-  const { exitCode, stdout } = await hook("deploy-plan", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) });
-  expect(exitCode).toBe(0);
-  const staging = await stagingDeployment();
-  expect(JSON.parse(stdout)).toEqual({ deploy: true, url: staging.deploymentUrl.replace(".convex.cloud", ".convex.site") });
-}, HOOK_TIMEOUT_MS);
+test(
+  "deploy-plan creates the project and Staging deployment and plans a deploy to its HTTP actions URL",
+  async () => {
+    const { exitCode, stdout } = await hook("deploy-plan", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) });
+    expect(exitCode).toBe(0);
+    const staging = await stagingDeployment();
+    expect(JSON.parse(stdout)).toEqual({ deploy: true, url: staging.deploymentUrl.replace(".convex.cloud", ".convex.site") });
+  },
+  HOOK_TIMEOUT_MS,
+);
 
 let firstKeys: ReturnType<typeof generatedKeys> = [];
 
-test("deploy sets variables, pushes, runs afterDeploy, adds the domain and publishes the client", async () => {
-  const { exitCode, stderr } = await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) });
-  expect(exitCode).toBe(0);
-  // The canonical domain is not verified (nobody can create example.com's records), so it must not become canonical.
-  expect(stderr).toContain("is not verified yet");
+test(
+  "deploy sets variables, pushes, runs afterDeploy, adds the domain and publishes the client",
+  async () => {
+    const { exitCode, stderr } = await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) });
+    expect(exitCode).toBe(0);
+    // The canonical domain is not verified (nobody can create example.com's records), so it must not become canonical.
+    expect(stderr).toContain("is not verified yet");
 
-  const staging = await stagingDeployment();
-  const variables = await environmentVariables(staging);
-  expect(valueOf(variables, "GREETING")).toBe("hello from Staging");
-  expect(valueOf(variables, "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
-  expect(valueOf(variables, "JWT_PRIVATE_KEY")).not.toBe("");
-  expect(valueOf(variables, "JWT_JWKS")).toMatch(/^data:text\/plain;charset=utf-8;base64,/);
-  firstKeys = generatedKeys(variables);
+    const staging = await stagingDeployment();
+    const variables = await environmentVariables(staging);
+    expect(valueOf(variables, "GREETING")).toBe("hello from Staging");
+    expect(valueOf(variables, "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
+    expect(valueOf(variables, "JWT_PRIVATE_KEY")).not.toBe("");
+    expect(valueOf(variables, "JWT_JWKS")).toMatch(/^data:text\/plain;charset=utf-8;base64,/);
+    firstKeys = generatedKeys(variables);
 
-  expect(await latestDeploy(staging.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "Staging", greeting: "hello from Staging" });
+    expect(await latestDeploy(staging.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "Staging", greeting: "hello from Staging" });
 
-  const CustomDomains = Schema.Struct({ domains: Schema.Array(Schema.Struct({ domain: Schema.String })) });
-  const { domains } = await get(CustomDomains, `/deployments/${staging.name}/custom_domains`);
-  expect(domains.map((d) => d.domain)).toEqual(["jive-abstract-backend-convex-e2e.example.com"]);
-  const keys = await get(DeployKeys, `/deployments/${staging.name}/list_deploy_keys`);
-  expect(keys.filter((key) => key.name.startsWith("jive "))).toEqual([]);
+    const CustomDomains = Schema.Struct({ domains: Schema.Array(Schema.Struct({ domain: Schema.String })) });
+    const { domains } = await get(CustomDomains, `/deployments/${staging.name}/custom_domains`);
+    expect(domains.map((d) => d.domain)).toEqual(["jive-abstract-backend-convex-e2e.example.com"]);
+    const keys = await get(DeployKeys, `/deployments/${staging.name}/list_deploy_keys`);
+    expect(keys.filter((key) => key.name.startsWith("jive "))).toEqual([]);
 
-  expect(publishedUnderTag(fixtureClientName, "Staging")).toEqual(Option.some("0.0.1-Staging"));
-  const tarball = publishedTarball(fixtureClientName, "0.0.1-Staging");
-  const index = fileInTarball(tarball, "index.js");
-  expect(index).toContain(`export const convexUrl = ${JSON.stringify(staging.deploymentUrl)};`);
-  expect(fileInTarball(tarball, "_generated/api.d.ts")).toContain("latest: FunctionReference<");
-}, HOOK_TIMEOUT_MS);
+    expect(publishedUnderTag(fixtureClientName, "Staging")).toEqual(Option.some("0.0.1-Staging"));
+    const tarball = publishedTarball(fixtureClientName, "0.0.1-Staging");
+    const index = fileInTarball(tarball, "index.js");
+    expect(index).toContain(`export const convexUrl = ${JSON.stringify(staging.deploymentUrl)};`);
+    expect(fileInTarball(tarball, "_generated/api.d.ts")).toContain("latest: FunctionReference<");
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("a later commit with no version bump deploys its functions and leaves the published client alone", async () => {
-  const laterSha = randomBytes(20).toString("hex");
-  const clientBefore = publishedTarball(fixtureClientName, "0.0.1-Staging");
-  const { exitCode, stderr } = await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }, laterSha) });
-  expect(exitCode).toBe(0);
-  expect(stderr).toContain(`${fixtureClientName}@0.0.1-Staging is already on ${registryUrl}`);
-  expect(stderr).toContain("Not publishing the client");
+test(
+  "a later commit with no version bump deploys its functions and leaves the published client alone",
+  async () => {
+    const laterSha = randomBytes(20).toString("hex");
+    const clientBefore = publishedTarball(fixtureClientName, "0.0.1-Staging");
+    const { exitCode, stderr } = await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }, laterSha) });
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain(`${fixtureClientName}@0.0.1-Staging is already on ${registryUrl}`);
+    expect(stderr).toContain("Not publishing the client");
 
-  const staging = await stagingDeployment();
-  expect((await latestDeploy(staging.deploymentUrl)).sourceCommitSha).toBe(laterSha);
-  expect(Option.map(publishedPackage(fixtureClientName), ({ tarballs }) => [...tarballs.keys()])).toEqual(Option.some(["0.0.1-Staging"]));
-  expect(publishedTarball(fixtureClientName, "0.0.1-Staging")).toBe(clientBefore);
-}, HOOK_TIMEOUT_MS);
+    const staging = await stagingDeployment();
+    expect((await latestDeploy(staging.deploymentUrl)).sourceCommitSha).toBe(laterSha);
+    expect(Option.map(publishedPackage(fixtureClientName), ({ tarballs }) => [...tarballs.keys()])).toEqual(Option.some(["0.0.1-Staging"]));
+    expect(publishedTarball(fixtureClientName, "0.0.1-Staging")).toBe(clientBefore);
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("a later deploy keeps generate-once keys and updates the rest", async () => {
-  writeManifest("0.0.2");
-  expect((await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) })).exitCode).toBe(0);
-  expect(generatedKeys(await environmentVariables(await stagingDeployment()))).toEqual(firstKeys);
-}, HOOK_TIMEOUT_MS);
+test(
+  "a later deploy keeps generate-once keys and updates the rest",
+  async () => {
+    writeManifest("0.0.2");
+    expect((await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Staging", JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) })).exitCode).toBe(0);
+    expect(generatedKeys(await environmentVariables(await stagingDeployment()))).toEqual(firstKeys);
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("Preview deploys a pull request to its own preview deployment and client tag", async () => {
-  const event = { type: "PULL_REQUEST", id: "7", destinationBranch: "main" };
-  expect((await hook("deploy-plan", { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: context(event) })).exitCode).toBe(0);
-  expect((await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: context(event) })).exitCode).toBe(0);
+test(
+  "Preview deploys a pull request to its own preview deployment and client tag",
+  async () => {
+    const event = { type: "PULL_REQUEST", id: "7", destinationBranch: "main" };
+    expect((await hook("deploy-plan", { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: context(event) })).exitCode).toBe(0);
+    expect((await hook("deploy", { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: context(event) })).exitCode).toBe(0);
 
-  const preview = await deploymentWhere(({ previewIdentifier }) => Option.contains(previewIdentifier, "pr-7"));
-  expect(preview.deploymentType).toBe("preview");
-  expect((await latestDeploy(preview.deploymentUrl)).greeting).toBe("hello from Preview");
-  const tag = `preview-${sha.slice(0, 8)}`;
-  expect(publishedUnderTag(fixtureClientName, tag)).toEqual(Option.some(`0.0.2-${tag}`));
-}, HOOK_TIMEOUT_MS);
+    const preview = await deploymentWhere(({ previewIdentifier }) => Option.contains(previewIdentifier, "pr-7"));
+    expect(preview.deploymentType).toBe("preview");
+    expect((await latestDeploy(preview.deploymentUrl)).greeting).toBe("hello from Preview");
+    const tag = `preview-${sha.slice(0, 8)}`;
+    expect(publishedUnderTag(fixtureClientName, tag)).toEqual(Option.some(`0.0.2-${tag}`));
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("upload-artifacts succeeds without doing anything", async () => {
-  expect((await hook("upload-artifacts", { JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) })).exitCode).toBe(0);
-}, HOOK_TIMEOUT_MS);
+test(
+  "upload-artifacts succeeds without doing anything",
+  async () => {
+    expect((await hook("upload-artifacts", { JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) })).exitCode).toBe(0);
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("with only a production deploy key, the hooks deploy to the key's deployment and the client publish is provisioned first", async () => {
-  const latest = await post(Deployment, `/projects/${(await findProject()).id}/create_deployment`, { type: "prod", reference: "latest", region });
-  const deployKey = await mintProductionDeployKey(latest, "e2e production deploy key");
-  expect(deployKey.startsWith(`prod:${latest.name}|`)).toBe(true);
+test(
+  "with only a production deploy key, the hooks deploy to the key's deployment and the client publish is provisioned first",
+  async () => {
+    const latest = await post(Deployment, `/projects/${(await findProject()).id}/create_deployment`, { type: "prod", reference: "latest", region });
+    const deployKey = await mintProductionDeployKey(latest, "e2e production deploy key");
+    expect(deployKey.startsWith(`prod:${latest.name}|`)).toBe(true);
 
-  writeDeployKeyManifest("0.0.3");
-  const env = {
-    CONVEX_TEAM_ACCESS_TOKEN: "",
-    CONVEX_DEPLOY_KEY: deployKey,
-    JIVE_DEPLOY_ENVIRONMENT: "latest",
-    JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }),
-    ACTIONS_ID_TOKEN_REQUEST_URL: `${registryUrl}/-/github-id-token?api-version=2.0`,
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN: "e2e",
-  };
-  const plan = await hook("deploy-plan", env);
-  expect(plan.exitCode).toBe(0);
-  expect(JSON.parse(plan.stdout)).toEqual({ deploy: true, url: latest.deploymentUrl.replace(".convex.cloud", ".convex.site") });
+    writeDeployKeyManifest("0.0.3");
+    const env = {
+      CONVEX_TEAM_ACCESS_TOKEN: "",
+      CONVEX_DEPLOY_KEY: deployKey,
+      JIVE_DEPLOY_ENVIRONMENT: "latest",
+      JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }),
+      ACTIONS_ID_TOKEN_REQUEST_URL: `${registryUrl}/-/github-id-token?api-version=2.0`,
+      ACTIONS_ID_TOKEN_REQUEST_TOKEN: "e2e",
+    };
+    const plan = await hook("deploy-plan", env);
+    expect(plan.exitCode).toBe(0);
+    expect(JSON.parse(plan.stdout)).toEqual({ deploy: true, url: latest.deploymentUrl.replace(".convex.cloud", ".convex.site") });
 
-  events.length = 0;
-  const { exitCode, stderr } = await hook("deploy", env);
-  expect(exitCode).toBe(0);
-  expect(stderr).toContain(`the deployment CONVEX_DEPLOY_KEY names`);
-  expect(await latestDeploy(latest.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "latest", greeting: "hello from latest" });
-  expect(valueOf(await environmentVariables(latest), "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
-  const keys = await get(DeployKeys, `/deployments/${latest.name}/list_deploy_keys`);
-  expect(keys.map((key) => key.name).filter((name) => name.startsWith("jive "))).toEqual([]);
-  expect(events).toEqual([`packages:provision ${fixtureClientName}`, `publish ${fixtureClientName}@0.0.3`]);
-  expect(publishedUnderTag(fixtureClientName, "latest")).toEqual(Option.some("0.0.3"));
-}, HOOK_TIMEOUT_MS);
+    events.length = 0;
+    const { exitCode, stderr } = await hook("deploy", env);
+    expect(exitCode).toBe(0);
+    expect(stderr).toContain(`the deployment CONVEX_DEPLOY_KEY names`);
+    expect(await latestDeploy(latest.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "latest", greeting: "hello from latest" });
+    expect(valueOf(await environmentVariables(latest), "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
+    const keys = await get(DeployKeys, `/deployments/${latest.name}/list_deploy_keys`);
+    expect(keys.map((key) => key.name).filter((name) => name.startsWith("jive "))).toEqual([]);
+    expect(events).toEqual([`packages:provision ${fixtureClientName}`, `publish ${fixtureClientName}@0.0.3`]);
+    expect(publishedUnderTag(fixtureClientName, "latest")).toEqual(Option.some("0.0.3"));
+  },
+  HOOK_TIMEOUT_MS,
+);
 
-test("a production deploy key for another environment's deployment is refused before anything changes", async () => {
-  const staging = await stagingDeployment();
-  const stagingKey = await mintProductionDeployKey(staging, "e2e staging deploy key");
-  const before = await latestDeploy(staging.deploymentUrl);
-  const { exitCode, stderr } = await hook("deploy", {
-    CONVEX_TEAM_ACCESS_TOKEN: "",
-    CONVEX_DEPLOY_KEY: stagingKey,
-    JIVE_DEPLOY_ENVIRONMENT: "latest",
-    JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }, randomBytes(20).toString("hex")),
-  });
-  expect(exitCode).not.toBe(0);
-  expect(stderr).toContain(`reference "staging", not "latest"`);
-  expect(await latestDeploy(staging.deploymentUrl)).toEqual(before);
-}, HOOK_TIMEOUT_MS);
+test(
+  "a production deploy key for another environment's deployment is refused before anything changes",
+  async () => {
+    const staging = await stagingDeployment();
+    const stagingKey = await mintProductionDeployKey(staging, "e2e staging deploy key");
+    const before = await latestDeploy(staging.deploymentUrl);
+    const { exitCode, stderr } = await hook("deploy", {
+      CONVEX_TEAM_ACCESS_TOKEN: "",
+      CONVEX_DEPLOY_KEY: stagingKey,
+      JIVE_DEPLOY_ENVIRONMENT: "latest",
+      JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }, randomBytes(20).toString("hex")),
+    });
+    expect(exitCode).not.toBe(0);
+    expect(stderr).toContain(`reference "staging", not "latest"`);
+    expect(await latestDeploy(staging.deploymentUrl)).toEqual(before);
+  },
+  HOOK_TIMEOUT_MS,
+);

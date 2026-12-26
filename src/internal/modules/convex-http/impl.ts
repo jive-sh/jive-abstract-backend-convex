@@ -23,9 +23,10 @@ function httpRequestFor(request: ConvexRequest): HttpClientRequest.HttpClientReq
   return Option.match(request.maybeBody, { onNone: () => post, onSome: (body) => HttpClientRequest.bodyJsonUnsafe(post, body) });
 }
 
-export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
-  .uses(backendModules.ConvexCredential, HttpClient.HttpClient)
-  implements IConvexHttp {
+export class ConvexHttpImpl
+  extends implementing(backendModules.ConvexHttp).uses(backendModules.ConvexCredential, HttpClient.HttpClient)
+  implements IConvexHttp
+{
   *send<A>(request: ConvexRequest, response: Schema.Codec<A, unknown, never, never>): EffectGen<A, string> {
     return yield* this.decode(request, yield* this.execute(request), response);
   }
@@ -50,9 +51,12 @@ export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
     const credential = yield* this.dependencies.ConvexCredential.current();
     return yield* ConvexCredential.$match(credential, {
       TeamAccessToken: ({ token }) => Effect.succeed(Redacted.make(`${request.auth} ${Redacted.value(token)}`)),
-      DeployKey: ({ key }) => request.auth === "Convex"
-        ? Effect.succeed(Redacted.make(`Convex ${Redacted.value(key)}`))
-        : Effect.fail(`Could not ${request.purpose}: that is a Management API call, which takes only a team access token; this package deploys with ${DEPLOY_KEY_SECRET}, so the step needs ${TEAM_ACCESS_TOKEN_SECRET} instead`),
+      DeployKey: ({ key }) =>
+        request.auth === "Convex"
+          ? Effect.succeed(Redacted.make(`Convex ${Redacted.value(key)}`))
+          : Effect.fail(
+              `Could not ${request.purpose}: that is a Management API call, which takes only a team access token; this package deploys with ${DEPLOY_KEY_SECRET}, so the step needs ${TEAM_ACCESS_TOKEN_SECRET} instead`,
+            ),
     });
   }
 
@@ -64,7 +68,10 @@ export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
       this.getDependency(HttpClient.HttpClient).execute,
       Effect.mapError((e) => `Could not ${request.purpose}: ${e.message}`),
     );
-    const text = yield* pipe(response.text, Effect.mapError((e) => `Could not ${request.purpose}: reading the reply failed: ${e.message}`));
+    const text = yield* pipe(
+      response.text,
+      Effect.mapError((e) => `Could not ${request.purpose}: reading the reply failed: ${e.message}`),
+    );
     return { status: response.status, text };
   }
 
@@ -81,10 +88,12 @@ export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
     return yield* pipe(
       Schema.decodeUnknownEffect(JsonText)(text),
       Effect.mapError(() => `Could not ${request.purpose}: Convex's reply is not JSON: ${text.slice(0, 200)}`),
-      Effect.flatMap(flow(
-        Schema.decodeUnknownEffect(schema),
-        Effect.mapError((e) => `Could not ${request.purpose}: Convex's reply has an unexpected shape:\n${formatSchemaError(e.issue)}`),
-      )),
+      Effect.flatMap(
+        flow(
+          Schema.decodeUnknownEffect(schema),
+          Effect.mapError((e) => `Could not ${request.purpose}: Convex's reply has an unexpected shape:\n${formatSchemaError(e.issue)}`),
+        ),
+      ),
     );
   }
 }

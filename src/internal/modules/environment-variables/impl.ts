@@ -7,9 +7,10 @@ import { backendModules } from "../index";
 import { generateVariables, variablesWrittenBy } from "./generated-values";
 import type { IEnvironmentVariables } from "./interface";
 
-export class EnvironmentVariablesImpl extends implementing(backendModules.EnvironmentVariables)
-  .uses(backendModules.ConvexDeploymentApi)
-  implements IEnvironmentVariables {
+export class EnvironmentVariablesImpl
+  extends implementing(backendModules.EnvironmentVariables).uses(backendModules.ConvexDeploymentApi)
+  implements IEnvironmentVariables
+{
   *apply(input: {
     readonly deployment: ConvexDeployment;
     readonly declared: Readonly<Record<string, EnvironmentVariable>>;
@@ -65,8 +66,8 @@ export class EnvironmentVariablesImpl extends implementing(backendModules.Enviro
         yield* Effect.log(`  ${written.join(", ")}: absent, generated. This deployment holds the only copy.`);
       } else {
         return yield* Effect.fail(
-          `${present.join(", ")} exists on ${deployment.name} but ${written.filter((v) => !present.includes(v)).join(", ")} does not. `
-          + `They are generated together, so refusing to generate one half; restore or remove the other by hand.`,
+          `${present.join(", ")} exists on ${deployment.name} but ${written.filter((v) => !present.includes(v)).join(", ")} does not. ` +
+            `They are generated together, so refusing to generate one half; restore or remove the other by hand.`,
         );
       }
     }

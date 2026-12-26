@@ -24,7 +24,9 @@ test("an ES256 pair's JWKS data URI verifies what its private key signs", async 
   const DATA_URI_START = "data:text/plain;charset=utf-8;base64,";
   expect(dataUri.startsWith(DATA_URI_START)).toBe(true);
   const jwksJson = Buffer.from(dataUri.slice(DATA_URI_START.length), "base64").toString();
-  const { keys: [publicJwk] } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ keys: Schema.Tuple([PublicKey]) })))(jwksJson);
+  const {
+    keys: [publicJwk],
+  } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ keys: Schema.Tuple([PublicKey]) })))(jwksJson);
   expect(publicJwk.kid).toBe(privateJwk.kid);
 
   const algorithm = { name: "ECDSA", namedCurve: "P-256" } as const;
@@ -38,11 +40,20 @@ test("an ES256 pair's JWKS data URI verifies what its private key signs", async 
 test("the published half of an ES256 pair holds these parts, in this order, and never the private one", async () => {
   const variables = await generateVariables("JWT_PRIVATE_KEY", KEY_PAIR);
   const jwks = Buffer.from(valueOf(variables, "JWT_JWKS").replace(/^.*base64,/, ""), "base64").toString();
-  expect(jwks).toMatch(/^\{"keys":\[\{"crv":"P-256","ext":true,"key_ops":\["verify"\],"kty":"EC","x":"[\w-]{43}","y":"[\w-]{43}","kid":"[\w-]{43}","alg":"ES256","use":"sig"\}\]\}$/);
+  expect(jwks).toMatch(
+    /^\{"keys":\[\{"crv":"P-256","ext":true,"key_ops":\["verify"\],"kty":"EC","x":"[\w-]{43}","y":"[\w-]{43}","kid":"[\w-]{43}","alg":"ES256","use":"sig"\}\]\}$/,
+  );
 });
 
 test("a key WebCrypto exports without one of its parts is refused, not stored, and the refusal does not echo it", async () => {
-  const exportKey = spyOn(webcrypto.subtle, "exportKey").mockResolvedValue({ crv: "P-256", d: "private-part", ext: true, key_ops: ["sign"], kty: "EC", x: "x" });
+  const exportKey = spyOn(webcrypto.subtle, "exportKey").mockResolvedValue({
+    crv: "P-256",
+    d: "private-part",
+    ext: true,
+    key_ops: ["sign"],
+    kty: "EC",
+    x: "x",
+  });
   try {
     const outcome = await generateVariables("JWT_PRIVATE_KEY", KEY_PAIR).then(() => "stored", String);
     expect(outcome).toContain('at ["y"]');

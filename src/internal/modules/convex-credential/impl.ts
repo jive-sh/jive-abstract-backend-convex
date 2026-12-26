@@ -32,33 +32,38 @@ export function productionDeployKeyName(key: string): Option.Option<string> {
  * The credential `secret` names, from the job's `variables`. The other credential's variable being set too is refused,
  * not ignored: a shell holding both would otherwise act with whichever the manifest happens to list.
  */
-export function credentialFrom(
-  secret: ConvexCredentialSecret,
-  variables: JobVariables,
-): Effect.Effect<ConvexCredential, string> {
+export function credentialFrom(secret: ConvexCredentialSecret, variables: JobVariables): Effect.Effect<ConvexCredential, string> {
   return Effect.suspend((): Effect.Effect<ConvexCredential, string> => {
     const other = secret === TEAM_ACCESS_TOKEN_SECRET ? DEPLOY_KEY_SECRET : TEAM_ACCESS_TOKEN_SECRET;
     const maybeValue = Record.get(variables, secret);
     if (Option.isNone(maybeValue)) {
-      return Effect.fail(secret === TEAM_ACCESS_TOKEN_SECRET
-        ? `${TEAM_ACCESS_TOKEN_SECRET} is not set. It is a Convex team access token (Convex dashboard, team settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.`
-        : `${DEPLOY_KEY_SECRET} is not set. It is a production deploy key (Convex dashboard, the deployment's settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.`);
+      return Effect.fail(
+        secret === TEAM_ACCESS_TOKEN_SECRET
+          ? `${TEAM_ACCESS_TOKEN_SECRET} is not set. It is a Convex team access token (Convex dashboard, team settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.`
+          : `${DEPLOY_KEY_SECRET} is not set. It is a production deploy key (Convex dashboard, the deployment's settings), stored as a repository secret and listed in jive.cicd.requiredSecrets.`,
+      );
     }
     if (Record.has(variables, other)) {
-      return Effect.fail(`Both ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET} are set. This package deploys with ${secret}, its jive.cicd.requiredSecrets says; unset ${other} so which credential acts is not a guess.`);
+      return Effect.fail(
+        `Both ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET} are set. This package deploys with ${secret}, its jive.cicd.requiredSecrets says; unset ${other} so which credential acts is not a guess.`,
+      );
     }
     const { value } = maybeValue;
     if (secret === TEAM_ACCESS_TOKEN_SECRET) return Effect.succeed(ConvexCredential.TeamAccessToken({ token: Redacted.make(value) }));
     return Option.match(productionDeployKeyName(value), {
-      onNone: () => Effect.fail(`${DEPLOY_KEY_SECRET} is not a production deploy key (one starts "prod:<deployment-name>|"); dev and preview keys cannot deploy an environment.`),
+      onNone: () =>
+        Effect.fail(
+          `${DEPLOY_KEY_SECRET} is not a production deploy key (one starts "prod:<deployment-name>|"); dev and preview keys cannot deploy an environment.`,
+        ),
       onSome: (deploymentName) => Effect.succeed(ConvexCredential.DeployKey({ key: Redacted.make(value), deploymentName })),
     });
   });
 }
 
-export class ConvexCredentialImpl extends implementing(backendModules.ConvexCredential)
-  .uses(backendModules.Package, HttpClient.HttpClient)
-  implements IConvexCredential {
+export class ConvexCredentialImpl
+  extends implementing(backendModules.ConvexCredential).uses(backendModules.Package, HttpClient.HttpClient)
+  implements IConvexCredential
+{
   *current(): EffectGen<ConvexCredential, string> {
     const packageJson = yield* this.dependencies.Package.load();
     const listed = listedCredentialSecrets(packageJson.jive.cicd);
@@ -69,10 +74,7 @@ export class ConvexCredentialImpl extends implementing(backendModules.ConvexCred
     return yield* credentialFrom(maybeSecret.value, jobVariables(currentEnvironment()));
   }
 
-  *deployKeyDeployment(credential: {
-    readonly key: Redacted.Redacted<string>;
-    readonly deploymentName: string;
-  }): EffectGen<DeployKeyDeployment, string> {
+  *deployKeyDeployment(credential: { readonly key: Redacted.Redacted<string>; readonly deploymentName: string }): EffectGen<DeployKeyDeployment, string> {
     const url = yield* this.askAboutKey("deployment/url_for_key", credential.key, KeyUrl);
     const owner = yield* this.askAboutKey("deployment/team_and_project_for_key", credential.key, KeyOwner);
     return {
@@ -92,7 +94,10 @@ export class ConvexCredentialImpl extends implementing(backendModules.ConvexCred
       ),
       Effect.mapError((e) => `Could not ${purpose}: ${e.message}`),
     );
-    const text = yield* pipe(response.text, Effect.mapError((e) => `Could not ${purpose}: reading the reply failed: ${e.message}`));
+    const text = yield* pipe(
+      response.text,
+      Effect.mapError((e) => `Could not ${purpose}: reading the reply failed: ${e.message}`),
+    );
     if (response.status !== 200) return yield* Effect.fail(`Could not ${purpose}: Convex answered ${response.status}: ${text.trim().slice(0, 300)}`);
     return yield* pipe(
       Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(text),

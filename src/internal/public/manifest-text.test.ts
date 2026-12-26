@@ -43,7 +43,9 @@ export const COMPLETE_MANIFEST: ManifestText = {
 };
 
 const object = (fields: Readonly<Record<string, string>>) =>
-  `{${Object.entries(fields).map(([name, text]) => `${JSON.stringify(name)}:${text}`).join(",")}}`;
+  `{${Object.entries(fields)
+    .map(([name, text]) => `${JSON.stringify(name)}:${text}`)
+    .join(",")}}`;
 
 export function manifestText(manifest: ManifestText): string {
   const cicd = {

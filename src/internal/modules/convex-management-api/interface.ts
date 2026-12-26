@@ -26,11 +26,7 @@ export interface IConvexManagementApi {
   /** The team's project with this slug, created under that name when absent. Fails if Convex picks another slug. */
   ensureProject(input: { readonly team: number; readonly slug: string }): EffectGen<ConvexProject, string>;
   /** The project's deployment for a target, created in `region` when absent. */
-  ensureDeployment(input: {
-    readonly project: ConvexProject;
-    readonly target: DeploymentTarget;
-    readonly region: string;
-  }): EffectGen<ConvexDeployment, string>;
+  ensureDeployment(input: { readonly project: ConvexProject; readonly target: DeploymentTarget; readonly region: string }): EffectGen<ConvexDeployment, string>;
   /**
    * A deploy key for one deployment that can push code and run functions, expiring on its own after
    * `DEPLOY_KEY_LIFETIME_MINUTES` in case `deleteDeployKey` never runs.

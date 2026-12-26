@@ -47,10 +47,11 @@ export async function withHookRun(input: HookInput, check: (run: HookRun) => voi
   const bin = join(root, "bin");
   const temporary = join(root, "tmp");
   // Paths and times that differ on every run, by names that don't.
-  const stable = (text: string) => text
-    .replaceAll(packageDir, "<package>")
-    .replace(/[^\s"]*jive-npm-cache-\w+/g, "<cache>")
-    .replace(/\b\d{13}\b/g, "<time>");
+  const stable = (text: string) =>
+    text
+      .replaceAll(packageDir, "<package>")
+      .replace(/[^\s"]*jive-npm-cache-\w+/g, "<cache>")
+      .replace(/\b\d{13}\b/g, "<time>");
 
   const calls: Array<string> = [];
   const server = Bun.serve({
@@ -63,10 +64,13 @@ export async function withHookRun(input: HookInput, check: (run: HookRun) => voi
         const { argv, cwd, credentials } = Schema.decodeUnknownSync(CommandCall)(text);
         const place = cwd === packageDir ? "" : ` in ${cwd}`;
         calls.push(stable(`${JSON.stringify(argv)}${place} ${JSON.stringify(credentials)}`));
-        const result = Option.match(Arr.findFirst(input.commands, ({ matching }) => argv.join(" ").includes(matching)), {
-          onNone: () => ({ exitCode: 0, stdout: "", stderr: "" }),
-          onSome: (command) => command.result,
-        });
+        const result = Option.match(
+          Arr.findFirst(input.commands, ({ matching }) => argv.join(" ").includes(matching)),
+          {
+            onNone: () => ({ exitCode: 0, stdout: "", stderr: "" }),
+            onSome: (command) => command.result,
+          },
+        );
         return new Response(Schema.encodeSync(CommandResult)(result));
       }
       const asked = `${request.method} ${address.searchParams.getAll("url").join()}`;

@@ -2,7 +2,15 @@ import { Array as Arr, Effect, Option, Record, Redacted, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import { currentEnvironment, type PipelineContext } from "jive-abstract-library";
 import { jobVariables } from "../../common/job-variables";
-import { BACKEND_CONVEX_KEY, DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, type CustomDomain, type EnvironmentConfig, type PackageJson, type RequestDestination } from "../../public/manifest";
+import {
+  BACKEND_CONVEX_KEY,
+  DEPLOY_KEY_SECRET,
+  TEAM_ACCESS_TOKEN_SECRET,
+  type CustomDomain,
+  type EnvironmentConfig,
+  type PackageJson,
+  type RequestDestination,
+} from "../../public/manifest";
 import { ConvexCredential } from "../convex-credential/interface";
 import type { ConvexDeployment } from "../convex-management-api/interface";
 import { backendModules } from "../index";
@@ -11,8 +19,8 @@ import type { IBackend } from "./interface";
 
 const DESTINATIONS: ReadonlyArray<RequestDestination> = ["convexCloud", "convexSite"];
 
-export class BackendImpl extends implementing(backendModules.Backend)
-  .uses(
+export class BackendImpl
+  extends implementing(backendModules.Backend).uses(
     backendModules.Package,
     backendModules.ConvexCredential,
     backendModules.ConvexManagementApi,
@@ -21,7 +29,8 @@ export class BackendImpl extends implementing(backendModules.Backend)
     backendModules.EnvironmentVariables,
     backendModules.ClientPackage,
   )
-  implements IBackend {
+  implements IBackend
+{
   *url(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<string, string> {
     const packageJson = yield* this.dependencies.Package.load();
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, ...input });
@@ -101,7 +110,9 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const { credential, target, packageJson, environment } = input;
     const backend = packageJson.jive[BACKEND_CONVEX_KEY];
     if (target._tag !== "Production") {
-      return yield* Effect.fail(`${environment} deploys to a preview deployment per pull request, which only ${TEAM_ACCESS_TOKEN_SECRET} can create; ${DEPLOY_KEY_SECRET} names one existing deployment`);
+      return yield* Effect.fail(
+        `${environment} deploys to a preview deployment per pull request, which only ${TEAM_ACCESS_TOKEN_SECRET} can create; ${DEPLOY_KEY_SECRET} names one existing deployment`,
+      );
     }
     const named = yield* this.dependencies.ConvexCredential.deployKeyDeployment(credential);
     const reference = Option.getOrElse(named.maybeReference, () => "(none)");
@@ -112,12 +123,14 @@ export class BackendImpl extends implementing(backendModules.Backend)
     ];
     if (mismatches.length > 0) {
       return yield* Effect.fail(
-        `${DEPLOY_KEY_SECRET} names deployment ${named.deployment.name}, which is not ${environment}'s: it has ${mismatches.join(", ")}. `
-        + `Use the production deploy key of the deployment jive.${BACKEND_CONVEX_KEY} describes, or set that deployment's reference to "${target.reference}" `
-        + `(a project's default production deployment has reference "production"; the Management API's PATCH /v1/deployments/${named.deployment.name} changes it).`,
+        `${DEPLOY_KEY_SECRET} names deployment ${named.deployment.name}, which is not ${environment}'s: it has ${mismatches.join(", ")}. ` +
+          `Use the production deploy key of the deployment jive.${BACKEND_CONVEX_KEY} describes, or set that deployment's reference to "${target.reference}" ` +
+          `(a project's default production deployment has reference "production"; the Management API's PATCH /v1/deployments/${named.deployment.name} changes it).`,
       );
     }
-    yield* Effect.log(`${environment} deploys to ${named.deployment.name} (${describeTarget(target)} of project "${named.projectSlug}"), the deployment ${DEPLOY_KEY_SECRET} names`);
+    yield* Effect.log(
+      `${environment} deploys to ${named.deployment.name} (${describeTarget(target)} of project "${named.projectSlug}"), the deployment ${DEPLOY_KEY_SECRET} names`,
+    );
     return named.deployment;
   }
 
@@ -136,16 +149,17 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const push = effunct(this.pushFunctions.bind(this));
     const keyName = `jive ${context.repository.owner}/${context.repository.name} ${context.sourceCommitSha.slice(0, 12)} ${Date.now()}`;
 
-    yield* Effect.scoped(Effect.gen(function* () {
-      const deployKey = yield* Effect.acquireRelease(
-        effunct(management.createDeployKey.bind(management))({ deployment, name: keyName }),
-        () => pipe(
-          effunct(management.deleteDeployKey.bind(management))({ deployment, name: keyName }),
-          Effect.catchCause((cause) => Effect.logWarning(`Could not delete deploy key "${keyName}"; it expires on its own: ${String(cause)}`)),
-        ),
-      );
-      yield* push({ ...input, deployKey });
-    }));
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const deployKey = yield* Effect.acquireRelease(effunct(management.createDeployKey.bind(management))({ deployment, name: keyName }), () =>
+          pipe(
+            effunct(management.deleteDeployKey.bind(management))({ deployment, name: keyName }),
+            Effect.catchCause((cause) => Effect.logWarning(`Could not delete deploy key "${keyName}"; it expires on its own: ${String(cause)}`)),
+          ),
+        );
+        yield* push({ ...input, deployKey });
+      }),
+    );
   }
 
   /** Pushes `convex/` with `deployKey`, then runs `afterDeploy` with it. */
@@ -187,14 +201,17 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const statuses = yield* management.listCustomDomains(deployment);
     const current = yield* this.dependencies.ConvexDeploymentApi.getCanonicalUrls(deployment);
     for (const destination of DESTINATIONS) {
-      const maybeCanonical = Option.map(Arr.findFirst(declared, (d) => d.canonical && d.destination === destination), (d) => d.domain);
+      const maybeCanonical = Option.map(
+        Arr.findFirst(declared, (d) => d.canonical && d.destination === destination),
+        (d) => d.domain,
+      );
       const maybeVerified = Option.filter(maybeCanonical, (domain) => statuses.some((s) => s.domain === domain && s.destination === destination && s.verified));
       if (Option.isSome(maybeCanonical) && Option.isNone(maybeVerified)) {
         const domain = maybeCanonical.value;
         yield* Effect.logWarning(
-          `${domain} is not verified yet, so ${destination} keeps Convex's default URL. Create a CNAME from `
-          + `${domain} to convex.domains and the TXT record at _convex_domains.${domain} that the Convex `
-          + `dashboard shows; the next deploy after verification makes it canonical.`,
+          `${domain} is not verified yet, so ${destination} keeps Convex's default URL. Create a CNAME from ` +
+            `${domain} to convex.domains and the TXT record at _convex_domains.${domain} that the Convex ` +
+            `dashboard shows; the next deploy after verification makes it canonical.`,
         );
       }
       const maybeWantedUrl = Option.map(maybeVerified, (domain) => `https://${domain}`);

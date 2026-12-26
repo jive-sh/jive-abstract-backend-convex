@@ -4,7 +4,10 @@ import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, manifestText, type ManifestText }
 import { PackageJsonSchema } from "./manifest";
 
 const decode = (manifest: ManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(manifestText(manifest));
-const withBackend = (fields: Readonly<Record<string, string>>): ManifestText => ({ ...COMPLETE_MANIFEST, backend: { ...COMPLETE_MANIFEST.backend, ...fields } });
+const withBackend = (fields: Readonly<Record<string, string>>): ManifestText => ({
+  ...COMPLETE_MANIFEST,
+  backend: { ...COMPLETE_MANIFEST.backend, ...fields },
+});
 const withEnvironments = (environments: object): ManifestText => withBackend({ environments: JSON.stringify(environments) });
 const withoutBackendField = (name: string): ManifestText => ({ ...COMPLETE_MANIFEST, backend: Record.remove(COMPLETE_MANIFEST.backend, name) });
 
@@ -30,14 +33,16 @@ test("environment names must be usable as Convex deployment references", () => {
 });
 
 test("two environments whose names differ only in case would share a deployment", () => {
-  expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Latest: EMPTY_ENVIRONMENT }), branches: { main: ["latest", "Latest"] } }))
-    .toThrow('environments "latest" and "Latest" would share one Convex deployment');
+  expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Latest: EMPTY_ENVIRONMENT }), branches: { main: ["latest", "Latest"] } })).toThrow(
+    'environments "latest" and "Latest" would share one Convex deployment',
+  );
 });
 
 test("Preview cannot have custom domains", () => {
   const domain = { domain: "api.example.com", destination: "convexSite", canonical: false };
-  expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Preview: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }), previews: true }))
-    .toThrow(/cannot have custom domains/);
+  expect(() =>
+    decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Preview: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }), previews: true }),
+  ).toThrow(/cannot have custom domains/);
 });
 
 test("at most one canonical domain per destination", () => {
@@ -72,27 +77,32 @@ test("a deploy key cannot create preview deployments or add custom domains", () 
   const requiredSecrets = ["CONVEX_DEPLOY_KEY"];
   expect(() => decode({ ...previewing, requiredSecrets })).toThrow(/previews needs CONVEX_TEAM_ACCESS_TOKEN/);
   const domain = { domain: "api.example.com", destination: "convexCloud", canonical: true };
-  expect(() => decode({ ...withEnvironments({ latest: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }), requiredSecrets }))
-    .toThrow(/"latest" declares custom domains, which need CONVEX_TEAM_ACCESS_TOKEN/);
+  expect(() => decode({ ...withEnvironments({ latest: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }), requiredSecrets })).toThrow(
+    /"latest" declares custom domains, which need CONVEX_TEAM_ACCESS_TOKEN/,
+  );
   expect(decode(previewing).jive.cicd.deploy.previews).toBe(true);
 });
 
 test("provisionWithJive is required: null publishes the client as before, { serverUrl } provisions it first", () => {
-  expect(decode(withBackend({ provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' })).jive["backend-convex"].provisionWithJive)
-    .toEqual(Option.some({ serverUrl: "https://api.jive.sh" }));
+  expect(decode(withBackend({ provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' })).jive["backend-convex"].provisionWithJive).toEqual(
+    Option.some({ serverUrl: "https://api.jive.sh" }),
+  );
   expect(decode(withBackend({ provisionWithJive: "null" })).jive["backend-convex"].provisionWithJive).toEqual(Option.none());
   expect(() => decode(withoutBackendField("provisionWithJive"))).toThrow(/provisionWithJive/);
 });
 
 test("afterDeploy is required: null runs nothing, { function } runs that function after the push", () => {
-  expect(decode(withBackend({ afterDeploy: '{"function":"deploys:record"}' })).jive["backend-convex"].afterDeploy)
-    .toEqual(Option.some({ function: "deploys:record" }));
+  expect(decode(withBackend({ afterDeploy: '{"function":"deploys:record"}' })).jive["backend-convex"].afterDeploy).toEqual(
+    Option.some({ function: "deploys:record" }),
+  );
   expect(decode(withBackend({ afterDeploy: "null" })).jive["backend-convex"].afterDeploy).toEqual(Option.none());
   expect(() => decode(withoutBackendField("afterDeploy"))).toThrow(/afterDeploy/);
 });
 
 test("the generated JSON Schema offers afterDeploy as an object or null, and says what it is for", () => {
-  expect(JSON.stringify(Schema.toJsonSchemaDocument(PackageJsonSchema))).toContain('"description":"A function to run once the push succeeds, or null for none."');
+  expect(JSON.stringify(Schema.toJsonSchemaDocument(PackageJsonSchema))).toContain(
+    '"description":"A function to run once the push succeeds, or null for none."',
+  );
 });
 
 test("clientPackageName is required and must be an npm package name", () => {

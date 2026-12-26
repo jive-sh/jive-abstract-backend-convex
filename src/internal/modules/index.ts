@@ -21,14 +21,17 @@ export enum BackendModules {
   Backend = "Backend",
 }
 
-export const backendModules = interfaces<BackendModules, {
-  Package: IPackage;
-  ConvexCredential: IConvexCredential;
-  ConvexHttp: IConvexHttp;
-  ConvexManagementApi: IConvexManagementApi;
-  ConvexDeploymentApi: IConvexDeploymentApi;
-  ConvexCli: IConvexCli;
-  EnvironmentVariables: IEnvironmentVariables;
-  ClientPackage: IClientPackage;
-  Backend: IBackend;
-}>(BackendModules);
+export const backendModules = interfaces<
+  BackendModules,
+  {
+    Package: IPackage;
+    ConvexCredential: IConvexCredential;
+    ConvexHttp: IConvexHttp;
+    ConvexManagementApi: IConvexManagementApi;
+    ConvexDeploymentApi: IConvexDeploymentApi;
+    ConvexCli: IConvexCli;
+    EnvironmentVariables: IEnvironmentVariables;
+    ClientPackage: IClientPackage;
+    Backend: IBackend;
+  }
+>(BackendModules);

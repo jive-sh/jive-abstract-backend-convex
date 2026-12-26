@@ -21,17 +21,25 @@ function apply(input: {
   const written: Array<ReadonlyMap<string, string>> = [];
   const layer = pipe(
     EnvironmentVariablesImpl.Layer,
-    Layer.provideMerge(ConvexDeploymentApiImpl.mockLayer({
-      *listEnvironmentVariables() { return input.current; },
-      *setEnvironmentVariables(_deployment, variables) { written.push(variables); },
-    })),
+    Layer.provideMerge(
+      ConvexDeploymentApiImpl.mockLayer({
+        *listEnvironmentVariables() {
+          return input.current;
+        },
+        *setEnvironmentVariables(_deployment, variables) {
+          written.push(variables);
+        },
+      }),
+    ),
   );
-  return Effect.runPromiseExit(pipe(
-    effunct(function* () {
-      yield* (yield* backendModules.EnvironmentVariables).apply({ deployment: DEPLOYMENT, declared: input.declared, secrets: input.secrets });
-    })(),
-    Effect.provide(layer),
-  )).then((exit) => ({ exit, written }));
+  return Effect.runPromiseExit(
+    pipe(
+      effunct(function* () {
+        yield* (yield* backendModules.EnvironmentVariables).apply({ deployment: DEPLOYMENT, declared: input.declared, secrets: input.secrets });
+      })(),
+      Effect.provide(layer),
+    ),
+  ).then((exit) => ({ exit, written }));
 }
 
 describe("fromSecret", () => {
@@ -67,14 +75,17 @@ describe("fromSecret", () => {
 });
 
 describe("the manifest", () => {
-  const decode = (requiredSecrets: ReadonlyArray<string>) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(manifestText({
-    ...COMPLETE_MANIFEST,
-    requiredSecrets,
-    backend: {
-      ...COMPLETE_MANIFEST.backend,
-      environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, environmentVariables: { TOKEN: { fromSecret: "CONVEX_TEAM_ACCESS_TOKEN" } } } }),
-    },
-  }));
+  const decode = (requiredSecrets: ReadonlyArray<string>) =>
+    Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(
+      manifestText({
+        ...COMPLETE_MANIFEST,
+        requiredSecrets,
+        backend: {
+          ...COMPLETE_MANIFEST.backend,
+          environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, environmentVariables: { TOKEN: { fromSecret: "CONVEX_TEAM_ACCESS_TOKEN" } } } }),
+        },
+      }),
+    );
 
   test("accepts a fromSecret naming a listed secret", () => {
     expect(() => decode(["CONVEX_TEAM_ACCESS_TOKEN"])).not.toThrow();

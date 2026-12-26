@@ -36,9 +36,7 @@ export function listedCredentialSecrets(cicd: CicdConfig): ReadonlyArray<ConvexC
  * Words Convex refuses as a deployment reference (Management API, `PlatformUpdateDeploymentArgs.reference`).
  * An environment's deployment reference is its name in lowercase, so these cannot be environment names.
  */
-const CONVEX_RESERVED_REFERENCES: ReadonlyArray<string> = [
-  "prod", "dev", "cloud", "local", "default", "name", "new", "existing", "deployment", "preview",
-];
+const CONVEX_RESERVED_REFERENCES: ReadonlyArray<string> = ["prod", "dev", "cloud", "local", "default", "name", "new", "existing", "deployment", "preview"];
 
 /**
  * Convex's rule for a deployment reference, applied to the lowercased environment name. `/` is allowed by
@@ -61,9 +59,7 @@ function deploymentReferenceProblem(environment: string): Option.Option<string> 
   return Option.none();
 }
 
-const EnvironmentVariableName = Schema.NonEmptyString.check(
-  Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,255}$/),
-).annotate({
+const EnvironmentVariableName = Schema.NonEmptyString.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,255}$/)).annotate({
   description: "A Convex environment variable name: starts with a letter, then letters, digits or underscores, at most 256 characters.",
 });
 
@@ -80,7 +76,8 @@ const GeneratedValue = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("es256KeyPair"),
     publicJwksVariable: EnvironmentVariableName.annotate({
-      description: "Variable that receives the matching public key as a JWKS data URI, the form Convex's customJwt `jwks` accepts. Generated together with the private key.",
+      description:
+        "Variable that receives the matching public key as a JWKS data URI, the form Convex's customJwt `jwks` accepts. Generated together with the private key.",
     }),
   }).annotate({ description: "An ES256 (P-256) private key as a JWK JSON string, for signing JWTs Convex's customJwt auth verifies." }),
 ]);
@@ -92,12 +89,14 @@ const EnvironmentVariable = Schema.Union([
   }),
   Schema.Struct({
     generateOnce: GeneratedValue.annotate({
-      description: "Generated on the first deploy that finds the variable absent, then never touched again. If the deployment's variables cannot be read, the deploy stops rather than risk replacing a key in use.",
+      description:
+        "Generated on the first deploy that finds the variable absent, then never touched again. If the deployment's variables cannot be read, the deploy stops rather than risk replacing a key in use.",
     }),
   }),
   Schema.Struct({
     fromSecret: Schema.NonEmptyString.annotate({
-      description: "The name of a deploy secret, which jive.cicd.requiredSecrets must list: its value is written on every deploy, never logged. For a credential the backend itself uses, such as a Convex team access token.",
+      description:
+        "The name of a deploy secret, which jive.cicd.requiredSecrets must list: its value is written on every deploy, never logged. For a credential the backend itself uses, such as a Convex team access token.",
     }),
   }),
 ]);
@@ -110,11 +109,13 @@ export type RequestDestination = typeof RequestDestination.Type;
 
 const CustomDomain = Schema.Struct({
   domain: Schema.NonEmptyString.check(Schema.isPattern(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)).annotate({
-    description: 'A hostname you control, e.g. "api.example.com". Its DNS records (a CNAME to convex.domains and a TXT at _convex_domains.<domain>) are yours to create; the deploy reports whether Convex has verified them.',
+    description:
+      'A hostname you control, e.g. "api.example.com". Its DNS records (a CNAME to convex.domains and a TXT at _convex_domains.<domain>) are yours to create; the deploy reports whether Convex has verified them.',
   }),
   destination: RequestDestination,
   canonical: Schema.Boolean.annotate({
-    description: "If true, once Convex has verified the domain it becomes the deployment's canonical URL for its destination (CONVEX_CLOUD_URL or CONVEX_SITE_URL), and the published client connects through it. At most one per destination.",
+    description:
+      "If true, once Convex has verified the domain it becomes the deployment's canonical URL for its destination (CONVEX_CLOUD_URL or CONVEX_SITE_URL), and the published client connects through it. At most one per destination.",
   }),
 });
 export type CustomDomain = typeof CustomDomain.Type;
@@ -124,7 +125,8 @@ const EnvironmentConfig = Schema.Struct({
     description: "Variables this package owns on the environment's deployment. Variables set elsewhere are left alone and listed by name in the deploy log.",
   }),
   customDomains: Schema.Array(CustomDomain).annotate({
-    description: "Domains served by this environment's deployment. A domain absent from this list is never deleted, only reported. Must be empty for Preview, since a domain points at one deployment.",
+    description:
+      "Domains served by this environment's deployment. A domain absent from this list is never deleted, only reported. Must be empty for Preview, since a domain points at one deployment.",
   }),
 });
 export type EnvironmentConfig = typeof EnvironmentConfig.Type;
@@ -138,21 +140,24 @@ const AfterDeploy = Schema.Struct({
 /** The `jive["backend-convex"]` block. */
 export const BackendConvexSchema = Schema.Struct({
   team: Schema.Int.check(Schema.isGreaterThan(0)).annotate({
-    description: "Numeric id of the Convex team that owns the project; the Management API takes ids, not slugs. CONVEX_TEAM_ACCESS_TOKEN must be a token for this team, or CONVEX_DEPLOY_KEY a production deploy key of a deployment in it.",
+    description:
+      "Numeric id of the Convex team that owns the project; the Management API takes ids, not slugs. CONVEX_TEAM_ACCESS_TOKEN must be a token for this team, or CONVEX_DEPLOY_KEY a production deploy key of a deployment in it.",
   }),
   project: Schema.NonEmptyString.check(Schema.isPattern(/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/)).annotate({
-    description: "Slug of the Convex project this package deploys to. Created with this name on the first deploy if absent (with CONVEX_TEAM_ACCESS_TOKEN; with CONVEX_DEPLOY_KEY it must already exist).",
+    description:
+      "Slug of the Convex project this package deploys to. Created with this name on the first deploy if absent (with CONVEX_TEAM_ACCESS_TOKEN; with CONVEX_DEPLOY_KEY it must already exist).",
   }),
   region: Schema.NonEmptyString.annotate({
-    description: 'Region new deployments are created in, e.g. "aws-us-east-1". Applies only when a deployment is created; an existing deployment stays where it is.',
+    description:
+      'Region new deployments are created in, e.g. "aws-us-east-1". Applies only when a deployment is created; an existing deployment stays where it is.',
   }),
   environments: Schema.Record(Schema.String, EnvironmentConfig).annotate({
-    description: 'One entry per deploy target: every environment named in jive.cicd.deploy.branches, plus "Preview" when jive.cicd.deploy.previews is true, and nothing else. Each environment is its own Convex deployment, referenced by the environment name in lowercase.',
+    description:
+      'One entry per deploy target: every environment named in jive.cicd.deploy.branches, plus "Preview" when jive.cicd.deploy.previews is true, and nothing else. Each environment is its own Convex deployment, referenced by the environment name in lowercase.',
   }),
-  clientPackageName: Schema.NonEmptyString.check(
-    Schema.isPattern(/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/),
-  ).annotate({
-    description: 'npm name the generated client is published under, e.g. "@example/server-client". Callers install it to get the typed `api` and the deployment URL.',
+  clientPackageName: Schema.NonEmptyString.check(Schema.isPattern(/^(?:@[a-z0-9-~][a-z0-9-._~]*\/)?[a-z0-9-~][a-z0-9-._~]*$/)).annotate({
+    description:
+      'npm name the generated client is published under, e.g. "@example/server-client". Callers install it to get the typed `api` and the deployment URL.',
   }),
   // `Schema.OptionFromNullOr` spelled out, since a description on the Option never reaches the generated JSON Schema.
   afterDeploy: pipe(
@@ -168,11 +173,7 @@ export const BackendConvexSchema = Schema.Struct({
 });
 export type BackendConvexConfig = typeof BackendConvexSchema.Type;
 
-function environmentsProblems(
-  backend: BackendConvexConfig,
-  deployTargets: ReadonlyArray<string>,
-  previews: boolean,
-): ReadonlyArray<string> {
+function environmentsProblems(backend: BackendConvexConfig, deployTargets: ReadonlyArray<string>, previews: boolean): ReadonlyArray<string> {
   const problems: Array<string> = [];
   const environments = Object.entries(backend.environments);
   const names = environments.map(([name]) => name);
@@ -225,7 +226,9 @@ function deployKeyProblems(backend: BackendConvexConfig, previews: boolean): Rea
   if (previews) problems.push(`jive.cicd.deploy.previews needs ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`);
   for (const [name, config] of Object.entries(backend.environments)) {
     if (config.customDomains.length > 0) {
-      problems.push(`"${name}" declares custom domains, which need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot reach the Management API that adds them`);
+      problems.push(
+        `"${name}" declares custom domains, which need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot reach the Management API that adds them`,
+      );
     }
   }
   return problems;
@@ -237,7 +240,9 @@ function unlistedSecretProblems(backend: BackendConvexConfig, requiredSecrets: R
     Object.entries(config.environmentVariables).flatMap(([variable, spec]) =>
       "fromSecret" in spec && !requiredSecrets.includes(spec.fromSecret)
         ? [`"${name}": ${variable} comes from the secret ${spec.fromSecret}, which jive.cicd.requiredSecrets must list`]
-        : []));
+        : [],
+    ),
+  );
 }
 
 /**
@@ -254,7 +259,9 @@ export const PackageJsonSchema = makeJivePackageJsonSchema({ [BACKEND_CONVEX_KEY
       ...environmentsProblems(backend, [...new Set(Object.values(cicd.deploy.branches).flat())], cicd.deploy.previews),
       ...(credentials.length === 1
         ? []
-        : [`jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`]),
+        : [
+            `jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`,
+          ]),
       ...(Option.contains(Arr.head(credentials), DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, cicd.deploy.previews) : []),
       ...unlistedSecretProblems(backend, requiredSecretsOf(cicd)),
     ];
@@ -265,4 +272,3 @@ export type PackageJson = typeof PackageJsonSchema.Type;
 
 /** The `jive` block `get-config` prints. */
 export const JivePackageConfig = PackageJsonSchema.fields.jive;
-

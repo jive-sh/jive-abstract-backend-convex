@@ -27,9 +27,7 @@ function childProcess({ tool, args, maybeDeployKey }: ToolRun) {
   });
 }
 
-export class ConvexCliImpl extends implementing(backendModules.ConvexCli)
-  .uses(ChildProcessSpawner.ChildProcessSpawner)
-  implements IConvexCli {
+export class ConvexCliImpl extends implementing(backendModules.ConvexCli).uses(ChildProcessSpawner.ChildProcessSpawner) implements IConvexCli {
   *typecheckFunctions(): EffectGen<void, string> {
     yield* this.runTool({ purpose: "typecheck the Convex functions", tool: "tsc", args: ["--noEmit", "-p", "convex"], maybeDeployKey: Option.none() });
   }
@@ -59,14 +57,23 @@ export class ConvexCliImpl extends implementing(backendModules.ConvexCli)
   private *runTool(run: ToolRun): EffectGen<void, string> {
     const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
     const exitCode = yield* pipe(
-      Effect.scoped(Effect.gen(function* () {
-        const handle = yield* spawner.spawn(childProcess(run));
-        const [code] = yield* Effect.all([
-          handle.exitCode,
-          Stream.runForEach(handle.stdout, (chunk) => Effect.sync(() => { process.stderr.write(chunk); })),
-        ], { concurrency: 2 });
-        return code;
-      })),
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handle = yield* spawner.spawn(childProcess(run));
+          const [code] = yield* Effect.all(
+            [
+              handle.exitCode,
+              Stream.runForEach(handle.stdout, (chunk) =>
+                Effect.sync(() => {
+                  process.stderr.write(chunk);
+                }),
+              ),
+            ],
+            { concurrency: 2 },
+          );
+          return code;
+        }),
+      ),
       Effect.mapError((e) => `Could not ${run.purpose}: ${e.message}`),
     );
     if (exitCode !== 0) return yield* Effect.fail(`Could not ${run.purpose}: \`bunx ${run.tool}\` exited with code ${exitCode}`);

@@ -19,11 +19,7 @@ export interface IClientPackage {
    * Whether this environment's client version still needs publishing: nothing when its registry already lists
    * it, as after a push without a version bump. The functions deploy either way; only the client is skipped.
    */
-  plan(input: {
-    readonly packageJson: PackageJson;
-    readonly environment: string;
-    readonly context: PipelineContext;
-  }): EffectGen<DeployPlan, string>;
+  plan(input: { readonly packageJson: PackageJson; readonly environment: string; readonly context: PipelineContext }): EffectGen<DeployPlan, string>;
   /** Assembles the client from the freshly pushed `convex/_generated` and publishes it. */
   publish(input: {
     readonly packageJson: PackageJson;

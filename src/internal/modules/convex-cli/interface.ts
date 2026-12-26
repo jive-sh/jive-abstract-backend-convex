@@ -8,9 +8,5 @@ export interface IConvexCli {
   /** Pushes `convex/` to the deployment the key names; this also regenerates `convex/_generated`. */
   deploy(input: { readonly deployKey: Redacted.Redacted<string>; readonly message: string }): EffectGen<void, string>;
   /** Runs one function on the deployment the key names. */
-  run(input: {
-    readonly deployKey: Redacted.Redacted<string>;
-    readonly functionName: string;
-    readonly args: Record<string, string>;
-  }): EffectGen<void, string>;
+  run(input: { readonly deployKey: Redacted.Redacted<string>; readonly functionName: string; readonly args: Record<string, string> }): EffectGen<void, string>;
 }

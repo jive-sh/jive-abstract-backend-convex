@@ -14,18 +14,23 @@ const GENERATED_FILES = ["api.js", "api.d.ts", "dataModel.d.ts"] as const;
 const PROVIDER_HOSTS = { Github: "github.com", Gitlab: "gitlab.com" } as const satisfies Record<PipelineContext["provider"], string>;
 
 const ConvexJson = Schema.Struct({
-  codegen: Schema.OptionFromOptionalKey(Schema.Struct({
-    staticApi: Schema.OptionFromOptionalKey(Schema.Boolean),
-    staticDataModel: Schema.OptionFromOptionalKey(Schema.Boolean),
-  })),
+  codegen: Schema.OptionFromOptionalKey(
+    Schema.Struct({
+      staticApi: Schema.OptionFromOptionalKey(Schema.Boolean),
+      staticDataModel: Schema.OptionFromOptionalKey(Schema.Boolean),
+    }),
+  ),
 });
 
 /** The backend's own range of `convex`, which its client declares as a peer dependency. */
 function convexRangeOf(packageJson: PackageJson): Effect.Effect<string, string> {
-  return Option.match(Option.flatMap(packageJson.dependencies, (dependencies) => Record.get(dependencies, "convex")), {
-    onNone: () => Effect.fail(`"convex" must be in dependencies: the published client declares it as a peer dependency with the same range`),
-    onSome: Effect.succeed,
-  });
+  return Option.match(
+    Option.flatMap(packageJson.dependencies, (dependencies) => Record.get(dependencies, "convex")),
+    {
+      onNone: () => Effect.fail(`"convex" must be in dependencies: the published client declares it as a peer dependency with the same range`),
+      onSome: Effect.succeed,
+    },
+  );
 }
 
 /** The registry the client publishes to, when the manifest names one rather than using npm's configured registry. */
@@ -58,31 +63,28 @@ const INDEX_D_TS = [
   ``,
 ].join("\n");
 
-export class ClientPackageImpl extends implementing(backendModules.ClientPackage)
-  .uses(FileSystem.FileSystem)
-  implements IClientPackage {
+export class ClientPackageImpl extends implementing(backendModules.ClientPackage).uses(FileSystem.FileSystem) implements IClientPackage {
   *checkPublishable(packageJson: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const text = yield* pipe(
       fs.readFileString(CONVEX_CONFIG_FILE),
-      Effect.mapError((e) => e.reason._tag === "NotFound"
-        ? `${CONVEX_CONFIG_FILE} is missing. ${this.staticCodegenAdvice()}`
-        : `Cannot read ${CONVEX_CONFIG_FILE}: ${e.message}`),
+      Effect.mapError((e) =>
+        e.reason._tag === "NotFound" ? `${CONVEX_CONFIG_FILE} is missing. ${this.staticCodegenAdvice()}` : `Cannot read ${CONVEX_CONFIG_FILE}: ${e.message}`,
+      ),
     );
     const config = yield* pipe(
       Schema.decodeUnknownEffect(Schema.fromJsonString(ConvexJson))(text),
       Effect.mapError((e) => `${CONVEX_CONFIG_FILE} cannot be read: ${e.message}`),
     );
-    const isStatic = Option.exists(config.codegen, ({ staticApi, staticDataModel }) => Option.contains(staticApi, true) && Option.contains(staticDataModel, true));
+    const isStatic = Option.exists(
+      config.codegen,
+      ({ staticApi, staticDataModel }) => Option.contains(staticApi, true) && Option.contains(staticDataModel, true),
+    );
     if (!isStatic) return yield* Effect.fail(this.staticCodegenAdvice());
     yield* convexRangeOf(packageJson);
   }
 
-  *plan(input: {
-    readonly packageJson: PackageJson;
-    readonly environment: string;
-    readonly context: PipelineContext;
-  }): EffectGen<DeployPlan, string> {
+  *plan(input: { readonly packageJson: PackageJson; readonly environment: string; readonly context: PipelineContext }): EffectGen<DeployPlan, string> {
     const { packageJson, environment, context } = input;
     return yield* planNpmRelease({
       name: packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName,
@@ -105,8 +107,7 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     const distTag = releaseDistTag(environment, context.sourceCommitSha);
     const convexRange = yield* convexRangeOf(packageJson);
 
-    const write = (path: string, text: string) =>
-      Effect.mapError(fs.writeFileString(path, text), (e) => `Cannot write ${path}: ${e.message}`);
+    const write = (path: string, text: string) => Effect.mapError(fs.writeFileString(path, text), (e) => `Cannot write ${path}: ${e.message}`);
     yield* Effect.mapError(fs.remove(packageDir, { recursive: true, force: true }), (e) => `Cannot clear ${packageDir}: ${e.message}`);
     yield* Effect.mapError(fs.makeDirectory(generatedDir, { recursive: true }), (e) => `Cannot create ${generatedDir}: ${e.message}`);
     for (const file of GENERATED_FILES) {
@@ -117,20 +118,25 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     }
     yield* write(resolve(packageDir, "index.js"), indexJs(urls, { environment, sourceCommitSha: context.sourceCommitSha, version }));
     yield* write(resolve(packageDir, "index.d.ts"), INDEX_D_TS);
-    yield* write(resolve(packageDir, "package.json"), `${JSON.stringify({
-      name: packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName,
-      version,
-      license: packageJson.license,
-      ...Option.match(packageJson.description, { onNone: () => ({}), onSome: (description) => ({ description }) }),
-      type: "module",
-      // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
-      repository: { type: "git", url: `git+https://${PROVIDER_HOSTS[context.provider]}/${context.repository.owner}/${context.repository.name}.git` },
-      exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
-      peerDependencies: { convex: convexRange },
-      ...Option.match(packageJson.publishConfig, { onNone: () => ({}), onSome: (publishConfig) => ({ publishConfig }) }),
-    })}\n`);
+    yield* write(
+      resolve(packageDir, "package.json"),
+      `${JSON.stringify({
+        name: packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName,
+        version,
+        license: packageJson.license,
+        ...Option.match(packageJson.description, { onNone: () => ({}), onSome: (description) => ({ description }) }),
+        type: "module",
+        // npm's provenance check for trusted publishing compares this with the repository that ran the workflow.
+        repository: { type: "git", url: `git+https://${PROVIDER_HOSTS[context.provider]}/${context.repository.owner}/${context.repository.name}.git` },
+        exports: { ".": { types: "./index.d.ts", default: "./index.js" } },
+        peerDependencies: { convex: convexRange },
+        ...Option.match(packageJson.publishConfig, { onNone: () => ({}), onSome: (publishConfig) => ({ publishConfig }) }),
+      })}\n`,
+    );
 
-    yield* Effect.log(`Publishing the client ${packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName}@${version} under "${distTag}" (Convex URL ${urls.convexCloud})`);
+    yield* Effect.log(
+      `Publishing the client ${packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName}@${version} under "${distTag}" (Convex URL ${urls.convexCloud})`,
+    );
     yield* ensureNpm();
     yield* publishPackage({
       packageDir,
@@ -142,7 +148,9 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
   }
 
   private staticCodegenAdvice(): string {
-    return `${CONVEX_CONFIG_FILE} must set {"codegen": {"staticApi": true, "staticDataModel": true}} so the published client's types `
-      + `stand alone, without the backend's source (https://docs.convex.dev/config/convex.json).`;
+    return (
+      `${CONVEX_CONFIG_FILE} must set {"codegen": {"staticApi": true, "staticDataModel": true}} so the published client's types ` +
+      `stand alone, without the backend's source (https://docs.convex.dev/config/convex.json).`
+    );
   }
 }

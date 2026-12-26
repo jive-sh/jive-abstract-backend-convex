@@ -20,11 +20,13 @@ const Deployment = Schema.Struct({
 type Deployment = typeof Deployment.Type;
 const DeployKey = Schema.Struct({ deployKey: Schema.String });
 const CustomDomains = Schema.Struct({
-  domains: Schema.Array(Schema.Struct({
-    domain: Schema.String,
-    requestDestination: Schema.Literals(["convexCloud", "convexSite"]),
-    verificationTime: Schema.OptionFromOptionalNullOr(Schema.Number),
-  })),
+  domains: Schema.Array(
+    Schema.Struct({
+      domain: Schema.String,
+      requestDestination: Schema.Literals(["convexCloud", "convexSite"]),
+      verificationTime: Schema.OptionFromOptionalNullOr(Schema.Number),
+    }),
+  ),
 });
 
 /** What a deploy key minted by a hook may do: push code, and run the after-deploy function even if internal. */
@@ -39,20 +41,21 @@ function matchesTarget(deployment: Deployment, target: DeploymentTarget): boolea
   if (deployment.kind !== "cloud") return false;
   return target._tag === "Production"
     ? deployment.deploymentType === "prod" && deployment.reference === target.reference
-    // Convex rewrites a preview's reference (`pr-1` becomes `preview/pr-1`) but keeps the identifier it was given.
-    : deployment.deploymentType === "preview" && Option.contains(deployment.previewIdentifier, target.previewIdentifier);
+    : // Convex rewrites a preview's reference (`pr-1` becomes `preview/pr-1`) but keeps the identifier it was given.
+      deployment.deploymentType === "preview" && Option.contains(deployment.previewIdentifier, target.previewIdentifier);
 }
 
-export class ConvexManagementApiImpl extends implementing(backendModules.ConvexManagementApi)
-  .uses(backendModules.ConvexHttp)
-  implements IConvexManagementApi {
+export class ConvexManagementApiImpl extends implementing(backendModules.ConvexManagementApi).uses(backendModules.ConvexHttp) implements IConvexManagementApi {
   *findProject(input: { readonly team: number; readonly slug: string }): EffectGen<Option.Option<ConvexProject>, string> {
-    return yield* this.dependencies.ConvexHttp.find({
-      method: "GET",
-      url: `${CONVEX_MANAGEMENT_API_URL}/teams/${input.team}/projects/${encodeURIComponent(input.slug)}`,
-      auth: "Bearer",
-      purpose: `look up project "${input.slug}" in team ${input.team}`,
-    }, Project);
+    return yield* this.dependencies.ConvexHttp.find(
+      {
+        method: "GET",
+        url: `${CONVEX_MANAGEMENT_API_URL}/teams/${input.team}/projects/${encodeURIComponent(input.slug)}`,
+        auth: "Bearer",
+        purpose: `look up project "${input.slug}" in team ${input.team}`,
+      },
+      Project,
+    );
   }
 
   *ensureProject(input: { readonly team: number; readonly slug: string }): EffectGen<ConvexProject, string> {
@@ -63,17 +66,20 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
     }
 
     yield* Effect.log(`Creating Convex project "${input.slug}" in team ${input.team}`);
-    const created = yield* this.dependencies.ConvexHttp.send({
-      method: "POST",
-      url: `${CONVEX_MANAGEMENT_API_URL}/teams/${input.team}/create_project`,
-      auth: "Bearer",
-      maybeBody: Option.some({ projectName: input.slug }),
-      purpose: `create project "${input.slug}" in team ${input.team}`,
-    }, CreatedProject);
+    const created = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "POST",
+        url: `${CONVEX_MANAGEMENT_API_URL}/teams/${input.team}/create_project`,
+        auth: "Bearer",
+        maybeBody: Option.some({ projectName: input.slug }),
+        purpose: `create project "${input.slug}" in team ${input.team}`,
+      },
+      CreatedProject,
+    );
     if (created.slug !== input.slug) {
       return yield* Effect.fail(
-        `Convex created project "${input.slug}" with slug "${created.slug}" (id ${created.id}), so later deploys would not find it. `
-        + `Set jive.backend-convex.project to "${created.slug}" or delete that project and choose another name.`,
+        `Convex created project "${input.slug}" with slug "${created.slug}" (id ${created.id}), so later deploys would not find it. ` +
+          `Set jive.backend-convex.project to "${created.slug}" or delete that project and choose another name.`,
       );
     }
     return { id: created.id, slug: created.slug, teamId: input.team };
@@ -85,12 +91,15 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
     readonly region: string;
   }): EffectGen<ConvexDeployment, string> {
     const { project, target, region } = input;
-    const deployments = yield* this.dependencies.ConvexHttp.send({
-      method: "GET",
-      url: `${CONVEX_MANAGEMENT_API_URL}/projects/${project.id}/list_deployments`,
-      auth: "Bearer",
-      purpose: `list the deployments of project "${project.slug}"`,
-    }, Schema.Array(Deployment));
+    const deployments = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "GET",
+        url: `${CONVEX_MANAGEMENT_API_URL}/projects/${project.id}/list_deployments`,
+        auth: "Bearer",
+        purpose: `list the deployments of project "${project.slug}"`,
+      },
+      Schema.Array(Deployment),
+    );
 
     const maybeExisting = Arr.findFirst(deployments, (deployment) => matchesTarget(deployment, target));
     if (Option.isSome(maybeExisting)) {
@@ -100,27 +109,35 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
     }
 
     yield* Effect.log(`Creating ${describeTarget(target)} in ${region}`);
-    const created = yield* this.dependencies.ConvexHttp.send({
-      method: "POST",
-      url: `${CONVEX_MANAGEMENT_API_URL}/projects/${project.id}/create_deployment`,
-      auth: "Bearer",
-      maybeBody: Option.some(target._tag === "Production"
-        ? { type: "prod", reference: target.reference, region }
-        : { type: "preview", reference: target.previewIdentifier, region }),
-      purpose: `create ${describeTarget(target)} in project "${project.slug}"`,
-    }, Deployment);
+    const created = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "POST",
+        url: `${CONVEX_MANAGEMENT_API_URL}/projects/${project.id}/create_deployment`,
+        auth: "Bearer",
+        maybeBody: Option.some(
+          target._tag === "Production"
+            ? { type: "prod", reference: target.reference, region }
+            : { type: "preview", reference: target.previewIdentifier, region },
+        ),
+        purpose: `create ${describeTarget(target)} in project "${project.slug}"`,
+      },
+      Deployment,
+    );
     return { name: created.name, cloudUrl: created.deploymentUrl };
   }
 
   *createDeployKey(input: { readonly deployment: ConvexDeployment; readonly name: string }): EffectGen<Redacted.Redacted<string>, string> {
     const expiresAt = Date.now() + DEPLOY_KEY_LIFETIME_MINUTES * 60_000;
-    const { deployKey } = yield* this.dependencies.ConvexHttp.send({
-      method: "POST",
-      url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${input.deployment.name}/create_deploy_key`,
-      auth: "Bearer",
-      maybeBody: Option.some({ name: input.name, expiresAt, allowedActions: DEPLOY_KEY_ACTIONS }),
-      purpose: `create deploy key "${input.name}" for ${input.deployment.name}`,
-    }, DeployKey);
+    const { deployKey } = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "POST",
+        url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${input.deployment.name}/create_deploy_key`,
+        auth: "Bearer",
+        maybeBody: Option.some({ name: input.name, expiresAt, allowedActions: DEPLOY_KEY_ACTIONS }),
+        purpose: `create deploy key "${input.name}" for ${input.deployment.name}`,
+      },
+      DeployKey,
+    );
     return Redacted.make(deployKey);
   }
 
@@ -135,12 +152,15 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
   }
 
   *listCustomDomains(deployment: ConvexDeployment): EffectGen<ReadonlyArray<CustomDomainStatus>, string> {
-    const { domains } = yield* this.dependencies.ConvexHttp.send({
-      method: "GET",
-      url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${deployment.name}/custom_domains`,
-      auth: "Bearer",
-      purpose: `list the custom domains of ${deployment.name}`,
-    }, CustomDomains);
+    const { domains } = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "GET",
+        url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${deployment.name}/custom_domains`,
+        auth: "Bearer",
+        purpose: `list the custom domains of ${deployment.name}`,
+      },
+      CustomDomains,
+    );
     return domains.map((domain) => ({
       domain: domain.domain,
       destination: domain.requestDestination,

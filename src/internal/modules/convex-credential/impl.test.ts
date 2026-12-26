@@ -35,12 +35,18 @@ describe("credentialFrom", () => {
 
   test("the named credential unset is refused, even when the other one is set", async () => {
     expect(await failure(credentialFrom("CONVEX_DEPLOY_KEY", jobVariables({})))).toContain("CONVEX_DEPLOY_KEY is not set");
-    expect(await failure(credentialFrom("CONVEX_DEPLOY_KEY", jobVariables({ CONVEX_TEAM_ACCESS_TOKEN: "team-token" })))).toContain("CONVEX_DEPLOY_KEY is not set");
-    expect(await failure(credentialFrom("CONVEX_TEAM_ACCESS_TOKEN", jobVariables({ CONVEX_TEAM_ACCESS_TOKEN: "" })))).toContain("CONVEX_TEAM_ACCESS_TOKEN is not set");
+    expect(await failure(credentialFrom("CONVEX_DEPLOY_KEY", jobVariables({ CONVEX_TEAM_ACCESS_TOKEN: "team-token" })))).toContain(
+      "CONVEX_DEPLOY_KEY is not set",
+    );
+    expect(await failure(credentialFrom("CONVEX_TEAM_ACCESS_TOKEN", jobVariables({ CONVEX_TEAM_ACCESS_TOKEN: "" })))).toContain(
+      "CONVEX_TEAM_ACCESS_TOKEN is not set",
+    );
   });
 
   test("the other credential set to an empty string does not count as both set", async () => {
-    const credential = await Effect.runPromise(credentialFrom("CONVEX_DEPLOY_KEY", jobVariables({ CONVEX_DEPLOY_KEY: PROD_KEY, CONVEX_TEAM_ACCESS_TOKEN: "" })));
+    const credential = await Effect.runPromise(
+      credentialFrom("CONVEX_DEPLOY_KEY", jobVariables({ CONVEX_DEPLOY_KEY: PROD_KEY, CONVEX_TEAM_ACCESS_TOKEN: "" })),
+    );
     expect(credential._tag).toBe("DeployKey");
   });
 
@@ -60,14 +66,16 @@ test("productionDeployKeyName reads the deployment from a prod key only", () => 
 
 describe("deployKeyDeployment", () => {
   const asked: Array<{ url: string; body: string }> = [];
-  const fakeConvex = HttpClient.make((request) => Effect.gen(function* () {
-    const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-    asked.push({ url: request.url, body });
-    const reply = request.url.endsWith("/deployment/url_for_key")
-      ? JSON.stringify("https://happy-otter-123.convex.cloud")
-      : JSON.stringify({ team: "jive", project: "jive-server", teamId: 551884, projectId: 1, deploymentId: 2, reference: "latest", isDefault: true });
-    return HttpClientResponse.fromWeb(request, new Response(reply, { status: 200 }));
-  }));
+  const fakeConvex = HttpClient.make((request) =>
+    Effect.gen(function* () {
+      const body = request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
+      asked.push({ url: request.url, body });
+      const reply = request.url.endsWith("/deployment/url_for_key")
+        ? JSON.stringify("https://happy-otter-123.convex.cloud")
+        : JSON.stringify({ team: "jive", project: "jive-server", teamId: 551884, projectId: 1, deploymentId: 2, reference: "latest", isDefault: true });
+      return HttpClientResponse.fromWeb(request, new Response(reply, { status: 200 }));
+    }),
+  );
   const layer = pipe(
     ConvexCredentialImpl.Layer,
     Layer.provideMerge(PackageImpl.mockLayer({})),
@@ -75,12 +83,14 @@ describe("deployKeyDeployment", () => {
   );
 
   test("asks Convex, with the key alone, for the deployment's URL, team, project and reference", async () => {
-    const named = await Effect.runPromise(pipe(
-      effunct(function* () {
-        return yield* (yield* backendModules.ConvexCredential).deployKeyDeployment({ key: Redacted.make(PROD_KEY), deploymentName: "happy-otter-123" });
-      })(),
-      Effect.provide(layer),
-    ));
+    const named = await Effect.runPromise(
+      pipe(
+        effunct(function* () {
+          return yield* (yield* backendModules.ConvexCredential).deployKeyDeployment({ key: Redacted.make(PROD_KEY), deploymentName: "happy-otter-123" });
+        })(),
+        Effect.provide(layer),
+      ),
+    );
     expect(named).toEqual({
       deployment: { name: "happy-otter-123", cloudUrl: "https://happy-otter-123.convex.cloud" },
       teamId: 551884,

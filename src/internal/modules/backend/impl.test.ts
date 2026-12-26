@@ -41,7 +41,9 @@ const KEY_DEPLOYMENT: ConvexDeployment = { name: "happy-otter-123", cloudUrl: "h
 const MINTED_DEPLOYMENT: ConvexDeployment = { name: "minted-deployment-1", cloudUrl: "https://minted-deployment-1.convex.cloud" };
 
 let calls: Array<string> = [];
-beforeEach(() => { calls = []; });
+beforeEach(() => {
+  calls = [];
+});
 
 interface Scenario {
   readonly environment: string;
@@ -54,48 +56,90 @@ interface Scenario {
 function layerFor(input: Scenario) {
   return pipe(
     BackendImpl.Layer,
-    Layer.provideMerge(Layer.mergeAll(
-      PackageImpl.mockLayer({ *load() { return decode(input.manifest); } }),
-      ConvexCredentialImpl.mockLayer({
-        *current() { return input.credential; },
-        *deployKeyDeployment() {
-          calls.push("ask which deployment the key names");
-          return input.named;
-        },
-      }),
-      ConvexManagementApiImpl.mockLayer({
-        *ensureProject() { calls.push("ensure project"); return { id: 1, slug: "example", teamId: 551884 }; },
-        *ensureDeployment() { calls.push("ensure deployment"); return MINTED_DEPLOYMENT; },
-        *createDeployKey() { calls.push("mint deploy key"); return Redacted.make("minted-key"); },
-        *deleteDeployKey() { calls.push("delete deploy key"); },
-        *listCustomDomains() { calls.push("list custom domains"); return []; },
-        *createCustomDomain() { calls.push("create custom domain"); },
-      }),
-      ConvexDeploymentApiImpl.mockLayer({
-        *getCanonicalUrls(deployment) { return { convexCloud: deployment.cloudUrl, convexSite: deployment.cloudUrl.replace(".cloud", ".site") }; },
-        *setCanonicalUrl() { calls.push("set canonical url"); },
-      }),
-      EnvironmentVariablesImpl.mockLayer({ *apply({ deployment }) { calls.push(`apply variables on ${deployment.name}`); } }),
-      ConvexCliImpl.mockLayer({
-        *deploy({ deployKey }) { calls.push(`push with ${Redacted.value(deployKey)}`); },
-        *run({ deployKey, functionName }) { calls.push(`run ${functionName} with ${Redacted.value(deployKey)}`); },
-      }),
-      ClientPackageImpl.mockLayer({
-        *checkPublishable() {},
-        *plan() { return { deploy: false } as const; },
-        *publish() { calls.push("publish client"); },
-      }),
-    )),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        PackageImpl.mockLayer({
+          *load() {
+            return decode(input.manifest);
+          },
+        }),
+        ConvexCredentialImpl.mockLayer({
+          *current() {
+            return input.credential;
+          },
+          *deployKeyDeployment() {
+            calls.push("ask which deployment the key names");
+            return input.named;
+          },
+        }),
+        ConvexManagementApiImpl.mockLayer({
+          *ensureProject() {
+            calls.push("ensure project");
+            return { id: 1, slug: "example", teamId: 551884 };
+          },
+          *ensureDeployment() {
+            calls.push("ensure deployment");
+            return MINTED_DEPLOYMENT;
+          },
+          *createDeployKey() {
+            calls.push("mint deploy key");
+            return Redacted.make("minted-key");
+          },
+          *deleteDeployKey() {
+            calls.push("delete deploy key");
+          },
+          *listCustomDomains() {
+            calls.push("list custom domains");
+            return [];
+          },
+          *createCustomDomain() {
+            calls.push("create custom domain");
+          },
+        }),
+        ConvexDeploymentApiImpl.mockLayer({
+          *getCanonicalUrls(deployment) {
+            return { convexCloud: deployment.cloudUrl, convexSite: deployment.cloudUrl.replace(".cloud", ".site") };
+          },
+          *setCanonicalUrl() {
+            calls.push("set canonical url");
+          },
+        }),
+        EnvironmentVariablesImpl.mockLayer({
+          *apply({ deployment }) {
+            calls.push(`apply variables on ${deployment.name}`);
+          },
+        }),
+        ConvexCliImpl.mockLayer({
+          *deploy({ deployKey }) {
+            calls.push(`push with ${Redacted.value(deployKey)}`);
+          },
+          *run({ deployKey, functionName }) {
+            calls.push(`run ${functionName} with ${Redacted.value(deployKey)}`);
+          },
+        }),
+        ClientPackageImpl.mockLayer({
+          *checkPublishable() {},
+          *plan() {
+            return { deploy: false } as const;
+          },
+          *publish() {
+            calls.push("publish client");
+          },
+        }),
+      ),
+    ),
   );
 }
 
 function deploy(scenario: Scenario): Promise<Exit.Exit<void, string>> {
-  return Effect.runPromiseExit(pipe(
-    effunct(function* () {
-      yield* (yield* backendModules.Backend).deploy({ environment: scenario.environment, context });
-    })(),
-    Effect.provide(layerFor(scenario)),
-  ));
+  return Effect.runPromiseExit(
+    pipe(
+      effunct(function* () {
+        yield* (yield* backendModules.Backend).deploy({ environment: scenario.environment, context });
+      })(),
+      Effect.provide(layerFor(scenario)),
+    ),
+  );
 }
 
 const teamToken = ConvexCredential.TeamAccessToken({ token: Redacted.make("team-token") });
@@ -142,18 +186,22 @@ describe("with a production deploy key", () => {
   }
 
   test("refuses a key whose deployment is another team's, project's or environment's, before changing anything", async () => {
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, teamId: 1 } }))
-      .toContain("team 1, not 551884");
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, projectSlug: "other" } }))
-      .toContain('project \\"other\\", not \\"example\\"');
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.some("production") } }))
-      .toContain('reference \\"production\\", not \\"latest\\"');
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.none() } }))
-      .toContain('reference \\"(none)\\", not \\"latest\\"');
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, teamId: 1 } })).toContain("team 1, not 551884");
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, projectSlug: "other" } })).toContain('project \\"other\\", not \\"example\\"');
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.some("production") } })).toContain(
+      'reference \\"production\\", not \\"latest\\"',
+    );
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.none() } })).toContain(
+      'reference \\"(none)\\", not \\"latest\\"',
+    );
   });
 
   test("refuses a Preview environment, which only a team access token can create", async () => {
-    const manifest = { ...MANIFEST, previews: true, backend: { ...MANIFEST.backend, environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }) } };
+    const manifest = {
+      ...MANIFEST,
+      previews: true,
+      backend: { ...MANIFEST.backend, environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }) },
+    };
     expect(await refusal({ ...WITH_DEPLOY_KEY, environment: "Preview", manifest })).toContain("only CONVEX_TEAM_ACCESS_TOKEN can create");
   });
 });
@@ -161,34 +209,59 @@ describe("with a production deploy key", () => {
 describe("Convex HTTP under a deploy key", () => {
   test("a Management API call fails naming its step, before anything is sent; a deployment API call carries the key", async () => {
     const sent: Array<{ readonly url: string; readonly maybeAuthorization: Option.Option<string> }> = [];
-    const fakeConvex = HttpClient.make((request) => Effect.sync(() => {
-      sent.push({ url: request.url, maybeAuthorization: Headers.get(request.headers, "authorization") });
-      return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ convexCloudUrl: "c", convexSiteUrl: "s" }), { status: 200 }));
-    }));
+    const fakeConvex = HttpClient.make((request) =>
+      Effect.sync(() => {
+        sent.push({ url: request.url, maybeAuthorization: Headers.get(request.headers, "authorization") });
+        return HttpClientResponse.fromWeb(request, new Response(JSON.stringify({ convexCloudUrl: "c", convexSiteUrl: "s" }), { status: 200 }));
+      }),
+    );
     const layer = pipe(
       ConvexHttpImpl.Layer,
-      Layer.provideMerge(ConvexCredentialImpl.mockLayer({ *current() { return deployKey; } })),
+      Layer.provideMerge(
+        ConvexCredentialImpl.mockLayer({
+          *current() {
+            return deployKey;
+          },
+        }),
+      ),
       Layer.provideMerge(Layer.succeed(HttpClient.HttpClient, fakeConvex)),
     );
-    const management = await Effect.runPromiseExit(pipe(
-      effunct(function* () {
-        yield* (yield* backendModules.ConvexHttp).sendWithoutReply({ method: "POST", url: "https://api.convex.dev/v1/projects/1/create_deployment", auth: "Bearer", purpose: "create deployment \"latest\"", maybeBody: Option.none() });
-      })(),
-      Effect.provide(layer),
-    ));
-    expect(JSON.stringify(management)).toContain("Could not create deployment \\\"latest\\\": that is a Management API call");
+    const management = await Effect.runPromiseExit(
+      pipe(
+        effunct(function* () {
+          yield* (yield* backendModules.ConvexHttp).sendWithoutReply({
+            method: "POST",
+            url: "https://api.convex.dev/v1/projects/1/create_deployment",
+            auth: "Bearer",
+            purpose: 'create deployment "latest"',
+            maybeBody: Option.none(),
+          });
+        })(),
+        Effect.provide(layer),
+      ),
+    );
+    expect(JSON.stringify(management)).toContain('Could not create deployment \\"latest\\": that is a Management API call');
     expect(sent).toEqual([]);
 
-    const deploymentApi = await Effect.runPromiseExit(pipe(
-      effunct(function* () {
-        yield* (yield* backendModules.ConvexHttp).sendWithoutReply({ method: "GET", url: "https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls", auth: "Convex", purpose: "read" });
-      })(),
-      Effect.provide(layer),
-    ));
+    const deploymentApi = await Effect.runPromiseExit(
+      pipe(
+        effunct(function* () {
+          yield* (yield* backendModules.ConvexHttp).sendWithoutReply({
+            method: "GET",
+            url: "https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls",
+            auth: "Convex",
+            purpose: "read",
+          });
+        })(),
+        Effect.provide(layer),
+      ),
+    );
     expect(Exit.isSuccess(deploymentApi)).toBe(true);
-    expect(sent).toEqual([{
-      url: "https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls",
-      maybeAuthorization: Option.some("Convex prod:happy-otter-123|secret"),
-    }]);
+    expect(sent).toEqual([
+      {
+        url: "https://happy-otter-123.convex.cloud/api/v1/get_canonical_urls",
+        maybeAuthorization: Option.some("Convex prod:happy-otter-123|secret"),
+      },
+    ]);
   });
 });

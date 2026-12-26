@@ -10,10 +10,7 @@ export type ConvexRequest = {
   readonly auth: ConvexAuthScheme;
   /** What the call does, for error messages, e.g. `create deployment "production"`. */
   readonly purpose: string;
-} & (
-  | { readonly method: "GET" }
-  | { readonly method: "POST"; readonly maybeBody: Option.Option<object> }
-);
+} & ({ readonly method: "GET" } | { readonly method: "POST"; readonly maybeBody: Option.Option<object> });
 
 export interface IConvexHttp {
   /**
