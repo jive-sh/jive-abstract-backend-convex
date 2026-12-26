@@ -18,7 +18,7 @@ export interface DeployKeyDeployment {
   readonly teamId: number;
   readonly projectSlug: string;
   /** The deployment's reference, e.g. "latest"; none when Convex reports none. */
-  readonly reference: Option.Option<string>;
+  readonly maybeReference: Option.Option<string>;
 }
 
 /** How this abstract authenticates to Convex. Nothing else reads the credential's environment variables. */

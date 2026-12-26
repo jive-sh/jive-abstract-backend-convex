@@ -1,12 +1,13 @@
 /**
- * Runs all six hooks of the built `jive-backend-convex` CLI against the fixture backend in `test/fixture`,
+ * Runs every hook but `audit` (test/audit.test.ts) of the built `jive-backend-convex` CLI against the fixture backend in `test/fixture`,
  * on a throwaway Convex project in the fixture's team, which is deleted afterwards. The fixture's client
  * is published to an npm registry this test serves itself, never to npm. The same process plays GitHub's
  * ID-token endpoint and a Jive server's `packages:provision` for the deploy-key run, whose client publish goes
  * through provisioning.
  *
  * Needs CONVEX_TEAM_ACCESS_TOKEN (a token for the fixture's team) and a prior `bun run jive:cicd:build`,
- * which installs the CLI this test runs.
+ * which installs the CLI this test runs. Its name is not a test file's, so `bun test` runs it only when named, as
+ * `bun run test:e2e` does: the audit runs every test file, and the pipeline has no Convex credential.
  */
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { Array as Arr, Option, Record, Schema, String as Str, pipe } from "effect";
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
+import { currentEnvironment } from "jive-abstract-library";
 import { PackageJsonSchema, type PackageJson } from "../src/internal/public/manifest";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -23,6 +25,8 @@ const MANAGEMENT_API = "https://api.convex.dev/v1";
 const STALE_PROJECT_AGE_MS = 2 * 60 * 60 * 1000;
 const PROJECT_PREFIX = "jive-abstract-backend-convex-e2e-";
 const HOOK_TIMEOUT_MS = 10 * 60 * 1000;
+/** What the fixture's `generateOnce` writes: 32 random bytes in base64, after its prefix. */
+const CONNECTION_KEY = /^1:[A-Za-z0-9+/]{43}=$/;
 
 const token = pipe(
   Option.fromUndefinedOr(process.env["CONVEX_TEAM_ACCESS_TOKEN"]),
@@ -165,7 +169,7 @@ function context(event: object, sourceCommitSha = sha) {
 async function hook(name: string, env: Record<string, string> = {}): Promise<{ exitCode: number; stdout: string; stderr: string }> {
   const proc = Bun.spawn([CLI, "cicd", name], {
     cwd: workDir,
-    env: { ...process.env, ...env },
+    env: { ...currentEnvironment(), ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -228,6 +232,9 @@ async function environmentVariables(deployment: Deployment): Promise<Readonly<Re
   const VariablesReply = Schema.fromJsonString(Schema.Struct({ environmentVariables: Schema.Record(Schema.String, Schema.String) }));
   return Schema.decodeUnknownSync(VariablesReply)(await response.text()).environmentVariables;
 }
+
+/** The value of a variable the deployment holds; fails when it holds none by that name. */
+const valueOf = (variables: Readonly<Record<string, string>>, name: string) => Option.getOrThrow(Record.get(variables, name));
 
 /** The keys a deploy generates once, as the deployment holds them. */
 const generatedKeys = (variables: Readonly<Record<string, string>>) =>
@@ -314,12 +321,10 @@ test("deploy sets variables, pushes, runs afterDeploy, adds the domain and publi
 
   const staging = await stagingDeployment();
   const variables = await environmentVariables(staging);
-  expect(variables).toMatchObject({
-    GREETING: "hello from Staging",
-    CONNECTION_KEY: expect.stringMatching(/^1:[A-Za-z0-9+/]{43}=$/),
-    JWT_PRIVATE_KEY: expect.any(String),
-    JWT_JWKS: expect.stringMatching(/^data:text\/plain;charset=utf-8;base64,/),
-  });
+  expect(valueOf(variables, "GREETING")).toBe("hello from Staging");
+  expect(valueOf(variables, "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
+  expect(valueOf(variables, "JWT_PRIVATE_KEY")).not.toBe("");
+  expect(valueOf(variables, "JWT_JWKS")).toMatch(/^data:text\/plain;charset=utf-8;base64,/);
   firstKeys = generatedKeys(variables);
 
   expect(await latestDeploy(staging.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "Staging", greeting: "hello from Staging" });
@@ -369,9 +374,8 @@ test("Preview deploys a pull request to its own preview deployment and client ta
   expect(publishedUnderTag(fixtureClientName, tag)).toEqual(Option.some(`0.0.2-${tag}`));
 }, HOOK_TIMEOUT_MS);
 
-test("upload-artifacts and audit succeed without doing anything", async () => {
+test("upload-artifacts succeeds without doing anything", async () => {
   expect((await hook("upload-artifacts", { JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) })).exitCode).toBe(0);
-  expect((await hook("audit")).exitCode).toBe(0);
 }, HOOK_TIMEOUT_MS);
 
 test("with only a production deploy key, the hooks deploy to the key's deployment and the client publish is provisioned first", async () => {
@@ -397,7 +401,7 @@ test("with only a production deploy key, the hooks deploy to the key's deploymen
   expect(exitCode).toBe(0);
   expect(stderr).toContain(`the deployment CONVEX_DEPLOY_KEY names`);
   expect(await latestDeploy(latest.deploymentUrl)).toEqual({ sourceCommitSha: sha, environment: "latest", greeting: "hello from latest" });
-  expect(await environmentVariables(latest)).toMatchObject({ CONNECTION_KEY: expect.stringMatching(/^1:[A-Za-z0-9+/]{43}=$/) });
+  expect(valueOf(await environmentVariables(latest), "CONNECTION_KEY")).toMatch(CONNECTION_KEY);
   const keys = await get(DeployKeys, `/deployments/${latest.name}/list_deploy_keys`);
   expect(keys.map((key) => key.name).filter((name) => name.startsWith("jive "))).toEqual([]);
   expect(events).toEqual([`packages:provision ${fixtureClientName}`, `publish ${fixtureClientName}@0.0.3`]);

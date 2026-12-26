@@ -16,6 +16,13 @@ interface Reply {
   readonly text: string;
 }
 
+/** The request to send, but for its credential. */
+function httpRequestFor(request: ConvexRequest): HttpClientRequest.HttpClientRequest {
+  if (request.method === "GET") return HttpClientRequest.get(request.url);
+  const post = HttpClientRequest.post(request.url);
+  return Option.match(request.maybeBody, { onNone: () => post, onSome: (body) => HttpClientRequest.bodyJsonUnsafe(post, body) });
+}
+
 export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
   .uses(backendModules.ConvexCredential, HttpClient.HttpClient)
   implements IConvexHttp {
@@ -51,14 +58,10 @@ export class ConvexHttpImpl extends implementing(backendModules.ConvexHttp)
 
   private *execute(request: ConvexRequest): EffectGen<Reply, string> {
     const authorization = yield* this.authorization(request);
-    const base = pipe(
-      request.method === "GET" ? HttpClientRequest.get(request.url) : HttpClientRequest.post(request.url),
-      HttpClientRequest.setHeader("Authorization", Redacted.value(authorization)),
-    );
-    const httpRequest = "body" in request ? HttpClientRequest.bodyJsonUnsafe(base, request.body) : base;
-
     const response = yield* pipe(
-      this.getDependency(HttpClient.HttpClient).execute(httpRequest),
+      httpRequestFor(request),
+      HttpClientRequest.setHeader("Authorization", Redacted.value(authorization)),
+      this.getDependency(HttpClient.HttpClient).execute,
       Effect.mapError((e) => `Could not ${request.purpose}: ${e.message}`),
     );
     const text = yield* pipe(response.text, Effect.mapError((e) => `Could not ${request.purpose}: reading the reply failed: ${e.message}`));

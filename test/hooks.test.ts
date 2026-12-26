@@ -7,8 +7,8 @@ import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT } from "../src/internal/public/man
 import { withHookRun, type HookInput, type Reply } from "./run-hook";
 
 /**
- * What each hook does, as the pipeline sees it: every request and command in order, with its credentials and body, what
- * reaches stdout and stderr, and where a run stops when a step fails.
+ * What each hook but `audit` (test/audit.test.ts) does, as the pipeline sees it: every request and command in order, with
+ * its credentials and body, what reaches stdout and stderr, and where a run stops when a step fails.
  */
 
 const TIMEOUT_MS = 180_000;
@@ -263,8 +263,7 @@ const failures: ReadonlyArray<{ readonly name: string; readonly input: HookInput
     }, " provision ", 1, "Jive refused\n"),
     calls: [
       ...DEPLOY_KEY_CALLS.slice(0, 9),
-      `["bun","x","@jive-sh/jive@0.4.1","login","--cicd"] ${KEY}`,
-      `["bun","x","@jive-sh/jive@0.4.1","provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"] ${KEY}`,
+      `["bun","x","@jive-sh/jive@0.26.0","provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"] ${KEY}`,
     ],
     problem: "jive could not provision @example/server-client (`jive provision connector-package-registry` exited 1), so nothing was published",
   },
@@ -558,9 +557,8 @@ export const deployment = {"environment":"latest","sourceCommitSha":"${SHA}","ve
     ...DEPLOY_KEY_DEPLOY,
     files: filesOf({ ...manifest, backend: { ...manifest.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
   }, (run) => {
-    expect(run.calls.slice(-5, -2)).toEqual([
+    expect(run.calls.slice(-4, -2)).toEqual([
       expect.stringContaining('"--version"'),
-      expect.stringContaining(',"login","--cicd"]'),
       expect.stringContaining(',"provision","connector-package-registry","@example/server-client","--instance","{\\"packageName\\":\\"@example/server-client\\"}"]'),
     ]);
     expect(run.exitCode).toBe(0);
@@ -702,17 +700,9 @@ describe("build", () => {
   }
 });
 
-describe("the hooks that do nothing", () => {
-  const nothing: ReadonlyArray<{ readonly hook: string; readonly says: string }> = [
-    { hook: "audit", says: "Nothing to audit\n" },
-    { hook: "upload-artifacts", says: "Nothing to upload for example/server\n" },
-  ];
-  for (const { hook, says } of nothing) {
-    test.concurrent(`${hook} reaches nothing`, () => withHookRun({ ...TEAM_TOKEN_DEPLOY, hook }, (run) => {
-      expect(run.calls).toEqual([]);
-      expect(run.stdout).toBe("");
-      expect(run.stderr).toBe(says);
-      expect(run.exitCode).toBe(0);
-    }), TIMEOUT_MS);
-  }
-});
+test.concurrent("upload-artifacts reaches nothing", () => withHookRun({ ...TEAM_TOKEN_DEPLOY, hook: "upload-artifacts" }, (run) => {
+  expect(run.calls).toEqual([]);
+  expect(run.stdout).toBe("");
+  expect(run.stderr).toBe("Nothing to upload for example/server\n");
+  expect(run.exitCode).toBe(0);
+}), TIMEOUT_MS);

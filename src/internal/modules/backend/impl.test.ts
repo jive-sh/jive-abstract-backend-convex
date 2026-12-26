@@ -102,7 +102,7 @@ const teamToken = ConvexCredential.TeamAccessToken({ token: Redacted.make("team-
 const deployKey = ConvexCredential.DeployKey({ key: Redacted.make("prod:happy-otter-123|secret"), deploymentName: "happy-otter-123" });
 
 /** The manifest's own deployment, as the key names it. */
-const OWN_DEPLOYMENT: DeployKeyDeployment = { deployment: KEY_DEPLOYMENT, teamId: 551884, projectSlug: "example", reference: Option.some("latest") };
+const OWN_DEPLOYMENT: DeployKeyDeployment = { deployment: KEY_DEPLOYMENT, teamId: 551884, projectSlug: "example", maybeReference: Option.some("latest") };
 const WITH_TEAM_TOKEN: Scenario = { environment: "latest", manifest: MANIFEST, credential: teamToken, named: OWN_DEPLOYMENT };
 const WITH_DEPLOY_KEY: Scenario = { ...WITH_TEAM_TOKEN, credential: deployKey };
 
@@ -146,9 +146,9 @@ describe("with a production deploy key", () => {
       .toContain("team 1, not 551884");
     expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, projectSlug: "other" } }))
       .toContain('project \\"other\\", not \\"example\\"');
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, reference: Option.some("production") } }))
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.some("production") } }))
       .toContain('reference \\"production\\", not \\"latest\\"');
-    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, reference: Option.none() } }))
+    expect(await refusal({ ...WITH_DEPLOY_KEY, named: { ...OWN_DEPLOYMENT, maybeReference: Option.none() } }))
       .toContain('reference \\"(none)\\", not \\"latest\\"');
   });
 
@@ -172,7 +172,7 @@ describe("Convex HTTP under a deploy key", () => {
     );
     const management = await Effect.runPromiseExit(pipe(
       effunct(function* () {
-        yield* (yield* backendModules.ConvexHttp).sendWithoutReply({ method: "POST", url: "https://api.convex.dev/v1/projects/1/create_deployment", auth: "Bearer", purpose: "create deployment \"latest\"" });
+        yield* (yield* backendModules.ConvexHttp).sendWithoutReply({ method: "POST", url: "https://api.convex.dev/v1/projects/1/create_deployment", auth: "Bearer", purpose: "create deployment \"latest\"", maybeBody: Option.none() });
       })(),
       Effect.provide(layer),
     ));

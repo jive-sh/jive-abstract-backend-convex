@@ -31,7 +31,7 @@ export class ConvexDeploymentApiImpl extends implementing(backendModules.ConvexD
       method: "POST",
       url: apiUrl(deployment, "update_environment_variables"),
       auth: "Convex",
-      body: { changes: [...variables].map(([name, value]) => ({ name, value })) },
+      maybeBody: Option.some({ changes: [...variables].map(([name, value]) => ({ name, value })) }),
       purpose: `set ${[...variables.keys()].join(", ")} on ${deployment.name}`,
     });
   }
@@ -49,16 +49,16 @@ export class ConvexDeploymentApiImpl extends implementing(backendModules.ConvexD
   *setCanonicalUrl(input: {
     readonly deployment: ConvexDeployment;
     readonly destination: RequestDestination;
-    readonly url: Option.Option<string>;
+    readonly maybeUrl: Option.Option<string>;
   }): EffectGen<void, string> {
     yield* this.dependencies.ConvexHttp.sendWithoutReply({
       method: "POST",
       url: apiUrl(input.deployment, "update_canonical_url"),
       auth: "Convex",
-      body: Option.match(input.url, {
+      maybeBody: Option.some(Option.match(input.maybeUrl, {
         onNone: () => ({ requestDestination: input.destination }),
         onSome: (url) => ({ requestDestination: input.destination, url }),
-      }),
+      })),
       purpose: `set the ${input.destination} canonical URL of ${input.deployment.name}`,
     });
   }

@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option, Record, Redacted, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
-import type { PipelineContext } from "jive-abstract-library";
+import { currentEnvironment, type PipelineContext } from "jive-abstract-library";
 import { jobVariables } from "../../common/job-variables";
 import { BACKEND_CONVEX_KEY, DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, type CustomDomain, type EnvironmentConfig, type PackageJson, type RequestDestination } from "../../public/manifest";
 import { ConvexCredential } from "../convex-credential/interface";
@@ -42,12 +42,12 @@ export class BackendImpl extends implementing(backendModules.Backend)
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, environment, context });
 
     yield* Effect.log(`Environment variables on ${deployment.name}:`);
-    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: jobVariables(process.env) });
+    yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: jobVariables(currentEnvironment()) });
 
-    const afterDeploy = Option.map(backend.afterDeploy, (after) => after.function);
+    const maybeAfterDeploy = Option.map(backend.afterDeploy, (after) => after.function);
     yield* ConvexCredential.$match(credential, {
-      TeamAccessToken: () => effunct(this.pushFunctionsWithMintedKey.bind(this))({ deployment, environment, context, afterDeploy }),
-      DeployKey: ({ key }) => effunct(this.pushFunctions.bind(this))({ deployKey: key, environment, context, afterDeploy }),
+      TeamAccessToken: () => effunct(this.pushFunctionsWithMintedKey.bind(this))({ deployment, environment, context, maybeAfterDeploy }),
+      DeployKey: ({ key }) => effunct(this.pushFunctions.bind(this))({ deployKey: key, environment, context, maybeAfterDeploy }),
     });
     yield* ConvexCredential.$match(credential, {
       TeamAccessToken: () => effunct(this.applyCustomDomains.bind(this))(deployment, config.customDomains),
@@ -104,11 +104,11 @@ export class BackendImpl extends implementing(backendModules.Backend)
       return yield* Effect.fail(`${environment} deploys to a preview deployment per pull request, which only ${TEAM_ACCESS_TOKEN_SECRET} can create; ${DEPLOY_KEY_SECRET} names one existing deployment`);
     }
     const named = yield* this.dependencies.ConvexCredential.deployKeyDeployment(credential);
-    const reference = Option.getOrElse(named.reference, () => "(none)");
+    const reference = Option.getOrElse(named.maybeReference, () => "(none)");
     const mismatches = [
       ...(named.teamId === backend.team ? [] : [`team ${named.teamId}, not ${backend.team}`]),
       ...(named.projectSlug === backend.project ? [] : [`project "${named.projectSlug}", not "${backend.project}"`]),
-      ...(Option.contains(named.reference, target.reference) ? [] : [`reference "${reference}", not "${target.reference}"`]),
+      ...(Option.contains(named.maybeReference, target.reference) ? [] : [`reference "${reference}", not "${target.reference}"`]),
     ];
     if (mismatches.length > 0) {
       return yield* Effect.fail(
@@ -129,7 +129,7 @@ export class BackendImpl extends implementing(backendModules.Backend)
     readonly deployment: ConvexDeployment;
     readonly environment: string;
     readonly context: PipelineContext;
-    readonly afterDeploy: Option.Option<string>;
+    readonly maybeAfterDeploy: Option.Option<string>;
   }): EffectGen<void, string> {
     const { deployment, context } = input;
     const management = this.dependencies.ConvexManagementApi;
@@ -153,14 +153,14 @@ export class BackendImpl extends implementing(backendModules.Backend)
     readonly deployKey: Redacted.Redacted<string>;
     readonly environment: string;
     readonly context: PipelineContext;
-    readonly afterDeploy: Option.Option<string>;
+    readonly maybeAfterDeploy: Option.Option<string>;
   }): EffectGen<void, string> {
-    const { deployKey, environment, context, afterDeploy } = input;
+    const { deployKey, environment, context, maybeAfterDeploy } = input;
     const cli = this.dependencies.ConvexCli;
     yield* cli.deploy({ deployKey, message: `${context.repository.owner}/${context.repository.name}@${context.sourceCommitSha}` });
-    if (Option.isSome(afterDeploy)) {
-      yield* Effect.log(`Running ${afterDeploy.value}`);
-      yield* cli.run({ deployKey, functionName: afterDeploy.value, args: { sourceCommitSha: context.sourceCommitSha, environment } });
+    if (Option.isSome(maybeAfterDeploy)) {
+      yield* Effect.log(`Running ${maybeAfterDeploy.value}`);
+      yield* cli.run({ deployKey, functionName: maybeAfterDeploy.value, args: { sourceCommitSha: context.sourceCommitSha, environment } });
     }
   }
 
@@ -197,13 +197,13 @@ export class BackendImpl extends implementing(backendModules.Backend)
           + `dashboard shows; the next deploy after verification makes it canonical.`,
         );
       }
-      const wanted = Option.map(maybeVerified, (domain) => `https://${domain}`);
+      const maybeWantedUrl = Option.map(maybeVerified, (domain) => `https://${domain}`);
       const currentUrl = destination === "convexCloud" ? current.convexCloud : current.convexSite;
       const isDefault = /\.convex\.(cloud|site)$/.test(new URL(currentUrl).hostname);
-      const unchanged = Option.match(wanted, { onNone: () => isDefault, onSome: (url) => url === currentUrl });
+      const unchanged = Option.match(maybeWantedUrl, { onNone: () => isDefault, onSome: (url) => url === currentUrl });
       if (unchanged) continue;
-      yield* Effect.log(`Setting the ${destination} canonical URL to ${Option.getOrElse(wanted, () => "Convex's default")}`);
-      yield* this.dependencies.ConvexDeploymentApi.setCanonicalUrl({ deployment, destination, url: wanted });
+      yield* Effect.log(`Setting the ${destination} canonical URL to ${Option.getOrElse(maybeWantedUrl, () => "Convex's default")}`);
+      yield* this.dependencies.ConvexDeploymentApi.setCanonicalUrl({ deployment, destination, maybeUrl: maybeWantedUrl });
     }
   }
 }

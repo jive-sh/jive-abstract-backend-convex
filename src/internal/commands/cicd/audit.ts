@@ -1,10 +1,6 @@
-import { Effect } from "effect";
+import { runLibraryHook } from "jive-abstract-library";
 import { makeCicdCommand } from "../../common/command";
 
-export const audit = makeCicdCommand(
-  "audit",
-  "no-op: replace this hook with the package's own tests",
-  function* () {
-    yield* Effect.log("Nothing to audit");
-  },
-);
+export const audit = makeCicdCommand("audit", "type-check, test, lint and format-check the package's own code, its Convex functions included", function* () {
+  yield* runLibraryHook("audit");
+});

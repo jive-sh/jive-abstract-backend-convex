@@ -85,7 +85,7 @@ describe("deployKeyDeployment", () => {
       deployment: { name: "happy-otter-123", cloudUrl: "https://happy-otter-123.convex.cloud" },
       teamId: 551884,
       projectSlug: "jive-server",
-      reference: Option.some("latest"),
+      maybeReference: Option.some("latest"),
     });
     expect(asked.map((call) => call.url)).toEqual([
       "https://api.convex.dev/api/deployment/url_for_key",

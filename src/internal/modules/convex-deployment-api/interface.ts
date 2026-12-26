@@ -16,10 +16,10 @@ export interface IConvexDeploymentApi {
   /** Sets each variable in one call; values are never logged. */
   setEnvironmentVariables(deployment: ConvexDeployment, variables: ReadonlyMap<string, string>): EffectGen<void, string>;
   getCanonicalUrls(deployment: ConvexDeployment): EffectGen<CanonicalUrls, string>;
-  /** Points a destination's canonical URL at `url`, or back at the default `.convex.cloud`/`.convex.site` URL for none. */
+  /** Points a destination's canonical URL at `maybeUrl`, or back at the default `.convex.cloud`/`.convex.site` URL for none. */
   setCanonicalUrl(input: {
     readonly deployment: ConvexDeployment;
     readonly destination: RequestDestination;
-    readonly url: Option.Option<string>;
+    readonly maybeUrl: Option.Option<string>;
   }): EffectGen<void, string>;
 }

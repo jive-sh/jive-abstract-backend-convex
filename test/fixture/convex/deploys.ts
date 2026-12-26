@@ -21,7 +21,7 @@ export const latest = query({
       onSome: ({ sourceCommitSha, environment }) => ({
         sourceCommitSha,
         environment,
-        greeting: Option.getOrThrow(Option.fromUndefinedOr(process.env.GREETING)),
+        greeting: Option.getOrThrow(Option.fromUndefinedOr(process.env["GREETING"])),
       }),
     });
   },

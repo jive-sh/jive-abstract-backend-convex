@@ -46,14 +46,16 @@ The abstract itself is an ordinary library: it builds and publishes through
   "scripts": {
     "jive:cicd:get-config": "jive-backend-convex cicd get-config",
     "jive:cicd:build": "jive-backend-convex cicd build",
-    "jive:cicd:audit": "bun test",
+    "jive:cicd:audit": "jive-backend-convex cicd audit",
     "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
     "jive:cicd:deploy": "jive-backend-convex cicd deploy",
     "dev": "jive-backend-convex dev"
   },
-  "dependencies": { "convex": "^1.48.0" },
-  "devDependencies": { "jive-abstract-backend-convex": "^0.1.0", "@types/node": "^22", "typescript": "^5.9.3" },
+  "dependencies": { "convex": "^1.48.0", "effect": "^4.0.0" },
+  "devDependencies": {
+    "jive-abstract-backend-convex": "^0.8.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
+  },
   "jive": {
     "cicd": {
       "deploy": { "verb": "Deploy to", "branches": { "main": ["latest"] }, "previews": false, "sequentially": true },
@@ -92,6 +94,13 @@ backend's source ([convex.json](https://docs.convex.dev/config/convex.json)):
 { "codegen": { "staticApi": true, "staticDataModel": true } }
 ```
 
+and a `tsconfig.json` of one line, which the audit type-checks the whole package with
+([what the audit needs](#what-the-audit-needs)):
+
+```json
+{ "extends": "jive-abstract-backend-convex/tsconfig.package.json" }
+```
+
 Commit `convex/_generated`, as Convex recommends: `build` typechecks against it, and code generation needs a
 deployment, which `build` does not have.
 
@@ -126,10 +135,43 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | --- | --- |
 | `get-config` | Prints the validated `jive` block. |
 | `build` | Checks `convex.json` asks for static codegen and `convex` is a dependency, then typechecks `convex/` with `tsc`. No push. |
-| `audit` | Nothing; replace it with the package's own tests. |
+| `audit` | Type-checks the whole package, runs its tests, lints it and checks its formatting ([what the audit needs](#what-the-audit-needs)). Reaches no deployment itself. |
 | `deploy-plan` | Ensures the project and the environment's deployment exist, then plans a deploy (`{"deploy":true,"url":…}`) to the first `convexSite` custom domain, else the deployment's `.convex.site` URL. |
 | `upload-artifacts` | Nothing. |
 | `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry. |
+
+### What the audit needs
+
+The audit is
+[jive-abstract-library's](https://github.com/jive-sh/jive-abstract-library#the-shared-lint-and-format-settings), run on the
+backend: the type check, the test files a change can affect, the lint that bans `null` and `undefined`, and the format check.
+Every check runs whatever the others find, and the audit ends by listing each that failed. A backend needs:
+
+- the `tsconfig.json` [above](#extending-it). It extends the library's strict settings, adds the web's types, which Convex's
+  runtime has, and covers every TypeScript file of the backend: its functions, tests and scripts. In a Bun workspace it also
+  sets `"compilerOptions": { "preserveSymlinks": false }`, and the audit fails saying so without it.
+  `convex/tsconfig.json` stays as Convex wrote it: `build` type-checks the functions with it, as `convex deploy` does.
+- its code formatted with the library's settings. The audit names each file that isn't, and prints the command that formats
+  them. It leaves out `convex/_generated`, which Convex writes.
+- a value that may be absent as Effect's [`Option`](https://effect.website/docs/data-types/option/), made where it arrives:
+  `Option.fromNullOr(await ctx.db.get(id))`, `Option.fromUndefinedOr(args.name)`.
+
+A check of the backend's own runs after it, as in `"jive:cicd:audit": "jive-backend-convex cicd audit && bun run check-links"`.
+Before 0.8.0 this hook did nothing, so a backend whose `audit` script doesn't run it isn't linted.
+
+### Where Convex takes null or undefined
+
+Convex 1.52.0 takes one of the two words in these places. Each has a form that says the same with an `Option` and that the
+audit accepts; `test/convex-absence.test.ts` runs them all.
+
+| Convex's API | Instead of | Write |
+| --- | --- | --- |
+| `paginate`, whose `cursor` is null for the first page | `.paginate({ numItems, cursor: null })` | `.paginate(encodePage({ numItems, cursor: maybeCursor }))` with `encodePage = Schema.encodeSync(Schema.Struct({ numItems: Schema.Number, cursor: Schema.OptionFromNullOr(Schema.String) }))`. Options that come from a client's `paginationOptsValidator` are passed on as they are |
+| `withIndex`, whose `eq` finds the rows without a field by undefined, and `gt` those with it | `q.eq("device", undefined)` | `q.eq(...encodeDevice(["device", maybeDevice]))` with `encodeDevice = Schema.encodeSync(Schema.Tuple([Schema.Literal("device"), Schema.OptionFromUndefinedOr(DeviceId)]))`, where `DeviceId` is the schema of the field's own values |
+| `filter`, which finds the rows without a field by undefined | `q.eq(q.field("nickname"), undefined)` | an index range as above, or the rows filtered in code: `Option.isNone(Option.fromUndefinedOr(device.nickname))` |
+| `patch`, which removes a field set to undefined | `db.patch(id, { nickname: undefined })` | `db.replace(id, Struct.omit(device, ["nickname"]))` |
+| A function whose `returns` allows `v.null()` | `return null` | return nothing, which Convex sends as null |
+| A field whose own validator is `v.union(…, v.null())` | `{ account, limit: null }` | `encodeLimit({ account, limit: maybeLimit })`, with `Schema.OptionFromNullOr` for the field, or `v.optional` and no field |
 
 ### Deploying with a production deploy key
 
@@ -234,10 +276,21 @@ client API URL), `convexSiteUrl`, and `deployment` (`environment`, `sourceCommit
 
 ## Developing this abstract
 
-`bun run jive:cicd:build` builds and installs the CLI locally; `bun run jive:cicd:audit` typechecks and runs
-the unit tests in `src` and `test/hooks.test.ts`, which reach Convex and npm only through fakes. `test/hooks.test.ts`
-runs each hook as the pipeline does and pins every request and command it makes, in order, and where it stops when a
-step fails. CI runs nothing else, because this repo is a library and its pipeline holds no Convex credential. `bun run test:e2e`, run by hand only, runs every hook of the
+`bun run jive:cicd:build` builds and installs the CLI locally; `bun run jive:cicd:audit` type-checks this package, runs its
+tests, lints it and checks its formatting, as [jive-abstract-library](https://github.com/jive-sh/jive-abstract-library) does
+for every package. The tests reach Convex and npm only through fakes:
+
+- `test/hooks.test.ts` runs each hook as the pipeline does and pins every request and command it makes, in order, and where
+  it stops when a step fails.
+- `test/audit.test.ts` runs the audit hook in a copy of `test/fixture`, a backend that passes it, and then with one mistake
+  at a time, each of which fails it.
+- `test/convex-absence.test.ts` runs the forms in [Where Convex takes null or undefined](#where-convex-takes-null-or-undefined)
+  against an in-memory Convex.
+
+`tsconfig.json` is this package's own. `tsconfig.package.json` is the one it publishes for backends to extend, since theirs
+covers other folders and adds the web's types.
+
+CI runs nothing else, because this repo is a library and its pipeline holds no Convex credential. `bun run test:e2e`, run by hand only, runs every hook but `audit` of the
 built CLI against `test/fixture` on a throwaway Convex project in the fixture's real team (deleted afterwards) and publishes the fixture's client to a registry the test serves
 itself. It needs `CONVEX_TEAM_ACCESS_TOKEN` for the fixture's team. After the team-token hooks it covers the deploy-key
 path live: it creates a production deployment with reference `latest` in the throwaway project, mints a production

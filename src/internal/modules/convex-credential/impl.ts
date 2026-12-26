@@ -1,6 +1,7 @@
 import { Array as Arr, Effect, Option, Record, Redacted, Schema, SchemaIssue, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
+import { currentEnvironment } from "jive-abstract-library";
 import { CONVEX_CLI_API_URL } from "../../common/constants";
 import { jobVariables, type JobVariables } from "../../common/job-variables";
 import { DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, listedCredentialSecrets, type ConvexCredentialSecret } from "../../public/manifest";
@@ -65,7 +66,7 @@ export class ConvexCredentialImpl extends implementing(backendModules.ConvexCred
     if (Option.isNone(maybeSecret) || listed.length !== 1) {
       return yield* Effect.fail(`jive.cicd.requiredSecrets must list exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}`);
     }
-    return yield* credentialFrom(maybeSecret.value, jobVariables(process.env));
+    return yield* credentialFrom(maybeSecret.value, jobVariables(currentEnvironment()));
   }
 
   *deployKeyDeployment(credential: {
@@ -78,7 +79,7 @@ export class ConvexCredentialImpl extends implementing(backendModules.ConvexCred
       deployment: { name: credential.deploymentName, cloudUrl: url },
       teamId: owner.teamId,
       projectSlug: owner.project,
-      reference: owner.reference,
+      maybeReference: owner.reference,
     };
   }
 
