@@ -6,6 +6,7 @@ import { CLIENT_PACKAGE_DIR, CONVEX_CONFIG_FILE, CONVEX_GENERATED_DIR } from "..
 import { BACKEND_CONVEX_KEY, type PackageJson } from "../../public/manifest";
 import type { CanonicalUrls } from "../convex-deployment-api/interface";
 import { backendModules } from "../index";
+import { exportedNames, prepareClientExports, type ClientExports } from "./client-exports";
 import type { IClientPackage } from "./interface";
 
 /** Generated files the client ships. `server.*` is left out: it is for writing functions, not calling them. */
@@ -41,7 +42,15 @@ function registryOf(packageJson: PackageJson): Option.Option<string> {
   );
 }
 
-function indexJs(urls: CanonicalUrls, deployment: { environment: string; sourceCommitSha: string; version: string }): string {
+/** The lines the client's index.js and index.d.ts end with to pass on the backend's own exports; none when it declares none. */
+const reexports = (maybeClientExports: Option.Option<ClientExports>): ReadonlyArray<string> =>
+  Option.toArray(Option.as(maybeClientExports, `export * from "./client-exports.js";`));
+
+function indexJs(
+  urls: CanonicalUrls,
+  deployment: { environment: string; sourceCommitSha: string; version: string },
+  maybeClientExports: Option.Option<ClientExports>,
+): string {
   return [
     `export { api } from "./_generated/api.js";`,
     `/** The URL to pass to ConvexClient or ConvexReactClient: this environment's canonical Convex API URL. */`,
@@ -50,18 +59,20 @@ function indexJs(urls: CanonicalUrls, deployment: { environment: string; sourceC
     `export const convexSiteUrl = ${JSON.stringify(urls.convexSite)};`,
     `/** Which deploy these functions came from. */`,
     `export const deployment = ${JSON.stringify(deployment)};`,
+    ...reexports(maybeClientExports),
     ``,
   ].join("\n");
 }
 
-const INDEX_D_TS = [
+const INDEX_D_TS_LINES = [
   `export { api } from "./_generated/api.js";`,
   `export type { DataModel, Doc, Id, TableNames } from "./_generated/dataModel.js";`,
   `export declare const convexUrl: string;`,
   `export declare const convexSiteUrl: string;`,
   `export declare const deployment: { readonly environment: string; readonly sourceCommitSha: string; readonly version: string };`,
-  ``,
-].join("\n");
+];
+
+const indexDTs = (maybeClientExports: Option.Option<ClientExports>): string => [...INDEX_D_TS_LINES, ...reexports(maybeClientExports), ``].join("\n");
 
 export class ClientPackageImpl extends implementing(backendModules.ClientPackage).uses(FileSystem.FileSystem) implements IClientPackage {
   *checkPublishable(packageJson: PackageJson): EffectGen<void, string> {
@@ -82,6 +93,7 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     );
     if (!isStatic) return yield* Effect.fail(this.staticCodegenAdvice());
     yield* convexRangeOf(packageJson);
+    yield* this.loadClientExports(packageJson);
   }
 
   *plan(input: { readonly packageJson: PackageJson; readonly environment: string; readonly context: PipelineContext }): EffectGen<DeployPlan, string> {
@@ -106,6 +118,7 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
     const version = releaseVersion(packageJson.version, environment, context.sourceCommitSha);
     const distTag = releaseDistTag(environment, context.sourceCommitSha);
     const convexRange = yield* convexRangeOf(packageJson);
+    const maybeClientExports = yield* this.loadClientExports(packageJson);
 
     const write = (path: string, text: string) => Effect.mapError(fs.writeFileString(path, text), (e) => `Cannot write ${path}: ${e.message}`);
     yield* Effect.mapError(fs.remove(packageDir, { recursive: true, force: true }), (e) => `Cannot clear ${packageDir}: ${e.message}`);
@@ -116,8 +129,12 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
         (e) => `Cannot copy ${CONVEX_GENERATED_DIR}/${file} into the client: ${e.message}`,
       );
     }
-    yield* write(resolve(packageDir, "index.js"), indexJs(urls, { environment, sourceCommitSha: context.sourceCommitSha, version }));
-    yield* write(resolve(packageDir, "index.d.ts"), INDEX_D_TS);
+    if (Option.isSome(maybeClientExports)) {
+      yield* write(resolve(packageDir, "client-exports.js"), maybeClientExports.value.js);
+      yield* write(resolve(packageDir, "client-exports.ts"), maybeClientExports.value.source);
+    }
+    yield* write(resolve(packageDir, "index.js"), indexJs(urls, { environment, sourceCommitSha: context.sourceCommitSha, version }, maybeClientExports));
+    yield* write(resolve(packageDir, "index.d.ts"), indexDTs(maybeClientExports));
     yield* write(
       resolve(packageDir, "package.json"),
       `${JSON.stringify({
@@ -145,6 +162,22 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
       distTag,
       provisionWithJive: packageJson.jive[BACKEND_CONVEX_KEY].provisionWithJive,
     });
+  }
+
+  /** The module `clientExports` names, checked and ready to publish; none when the manifest names none. */
+  private *loadClientExports(packageJson: PackageJson): EffectGen<Option.Option<ClientExports>, string> {
+    const maybePath = Option.map(packageJson.jive[BACKEND_CONVEX_KEY].clientExports, ({ file }) => file);
+    if (Option.isNone(maybePath)) return Option.none();
+    const path = maybePath.value;
+    const source = yield* pipe(
+      this.getDependency(FileSystem.FileSystem).readFileString(path),
+      Effect.mapError((e) =>
+        e.reason._tag === "NotFound"
+          ? `${path} is missing, which jive.${BACKEND_CONVEX_KEY}.clientExports says the client exports`
+          : `Cannot read ${path}: ${e.message}`,
+      ),
+    );
+    return Option.some(yield* prepareClientExports({ path, source, namesTaken: exportedNames(INDEX_D_TS_LINES.join("\n")) }));
   }
 
   private staticCodegenAdvice(): string {

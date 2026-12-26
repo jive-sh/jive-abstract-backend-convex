@@ -137,6 +137,17 @@ const AfterDeploy = Schema.Struct({
   }),
 });
 
+const ClientExports = Schema.Struct({
+  file: Schema.NonEmptyString.check(Schema.isPattern(/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+\.ts$/)).annotate({
+    description:
+      'Path from the package root of the TypeScript module, e.g. "client-exports.ts". The client ships it alone, so it imports nothing; the backend\'s functions may import it.',
+  }),
+});
+
+/** `Schema.OptionFromNullOr` spelled out, since a description on the Option never reaches the generated JSON Schema. */
+const settingOrNull = <S extends Schema.Constraint>(setting: S, description: string) =>
+  pipe(Schema.NullOr(setting).annotate({ description }), Schema.decodeTo(Schema.Option(Schema.toType(setting)), SchemaTransformation.optionFromNullOr()));
+
 /** The `jive["backend-convex"]` block. */
 export const BackendConvexSchema = Schema.Struct({
   team: Schema.Int.check(Schema.isGreaterThan(0)).annotate({
@@ -159,11 +170,11 @@ export const BackendConvexSchema = Schema.Struct({
     description:
       'npm name the generated client is published under, e.g. "@example/server-client". Callers install it to get the typed `api` and the deployment URL.',
   }),
-  // `Schema.OptionFromNullOr` spelled out, since a description on the Option never reaches the generated JSON Schema.
-  afterDeploy: pipe(
-    Schema.NullOr(AfterDeploy).annotate({ description: "A function to run once the push succeeds, or null for none." }),
-    Schema.decodeTo(Schema.Option(AfterDeploy), SchemaTransformation.optionFromNullOr()),
+  clientExports: settingOrNull(
+    ClientExports,
+    "A module of the backend's own whose exports the client passes on beside `api`, such as the choices a validator accepts, or null for none.",
   ),
+  afterDeploy: settingOrNull(AfterDeploy, "A function to run once the push succeeds, or null for none."),
   /**
    * The client publish's provisioning, the same setting as a library's `jive.library.provisionWithJive`: null
    * publishes as before; `{ serverUrl }` has the deploy ask that Jive server to provision the client package

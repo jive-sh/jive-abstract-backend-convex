@@ -5,9 +5,9 @@ Jive's reusable pipeline with no workflow code of its own. Each deploy produces 
 commit:
 
 - **The functions**, pushed to one Convex deployment per environment.
-- **The client**, published to npm under the name set in `clientPackageName`, carrying the generated `api` and the URL of
-  that environment's deployment. Callers install the client and connect without configuring a URL, and its
-  version names the deploy it matches.
+- **The client**, published to npm under the name set in `clientPackageName`, carrying the generated `api`, the URL of
+  that environment's deployment and any [exports of the backend's own](#the-backends-own-exports). Callers install the
+  client and connect without configuring a URL, and its version names the deploy it matches.
 
 The abstract itself is an ordinary library: it builds and publishes through
 [`jive-abstract-library`](https://github.com/jive-sh/jive-abstract-library).
@@ -54,7 +54,7 @@ The abstract itself is an ordinary library: it builds and publishes through
   },
   "dependencies": { "convex": "^1.48.0", "effect": "^4.0.0" },
   "devDependencies": {
-    "jive-abstract-backend-convex": "^0.8.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
+    "jive-abstract-backend-convex": "^0.9.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
   },
   "jive": {
     "cicd": {
@@ -67,6 +67,7 @@ The abstract itself is an ordinary library: it builds and publishes through
       "team": 551884,
       "project": "example-server",
       "clientPackageName": "@example/server-client",
+      "clientExports": null,
       "region": "aws-us-east-1",
       "environments": {
         "latest": {
@@ -114,6 +115,7 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | `team` | Numeric id of the Convex team. The Management API takes ids, not slugs. |
 | `project` | Slug of the project; created with that name on the first deploy (with a team access token; with a deploy key it must exist). |
 | `clientPackageName` | The npm name the client is published under, such as `@example/server-client`. Its version check, its `provisionWithJive` call and its publish all use this name. |
+| `clientExports` | `{ "file": "client-exports.ts" }`, a module of the backend whose exports the client passes on ([below](#the-backends-own-exports)), or `null` for none. Required since 0.9.0. |
 | `region` | Region for deployments the abstract creates. An existing deployment never moves. |
 | `environments` | One entry per environment, no more and no fewer; checked when the manifest is read. |
 | `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; `jive.cicd.requiredSecrets` must list the secret (only listed secrets reach the deploy job), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
@@ -134,7 +136,7 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | Hook | Behavior |
 | --- | --- |
 | `get-config` | Prints the validated `jive` block. |
-| `build` | Checks `convex.json` asks for static codegen and `convex` is a dependency, then typechecks `convex/` with `tsc`. No push. |
+| `build` | Checks `convex.json` asks for static codegen, `convex` is a dependency and the `clientExports` module works on its own, then typechecks `convex/` with `tsc`. No push. |
 | `audit` | Type-checks the whole package, runs its tests, lints it and checks its formatting ([what the audit needs](#what-the-audit-needs)). Reaches no deployment itself. |
 | `deploy-plan` | Ensures the project and the environment's deployment exist, then plans a deploy (`{"deploy":true,"url":…}`) to the first `convexSite` custom domain, else the deployment's `.convex.site` URL. |
 | `upload-artifacts` | Nothing. |
@@ -257,8 +259,34 @@ configures trusted publishers in a package's own settings page, so the first pub
 `NPM_TOKEN` (listed in `requiredSecrets`); remove it once the trusted publisher is in place.
 
 The package exports `api`, the types `DataModel`, `Doc`, `Id` and `TableNames`, `convexUrl` (the canonical
-client API URL), `convexSiteUrl`, and `deployment` (`environment`, `sourceCommitSha`, `version`). It declares
-`convex` as a peer dependency with the backend's own range.
+client API URL), `convexSiteUrl`, and `deployment` (`environment`, `sourceCommitSha`, `version`), then the backend's own
+exports. It declares `convex` as a peer dependency with the backend's own range.
+
+#### The backend's own exports
+
+The generated `api` gives callers types, not values, so a list that a function validates against and a caller shows, such
+as the choices of a setting, would be written twice. `clientExports` names one TypeScript module both read:
+
+```ts
+// client-exports.ts
+/** The themes an account can choose. */
+export const THEMES = ["light", "dark"] as const;
+
+// convex/accounts.ts
+import { THEMES } from "../client-exports";
+const theme = v.union(...THEMES.map((choice) => v.literal(choice)));
+
+// a caller
+import { THEMES, api } from "@example/server-client";
+```
+
+The client holds the module's source, for its types and comments, and the JavaScript compiled from it, so the whole file is
+public on npm. `build`, and `deploy` before it changes anything, refuses a module that callers would get broken
+or in part:
+
+- one that imports anything, a type included, since the client ships it without the files and packages around it;
+- one with a default export, or an export named like one of the client's own above: `export *` leaves both out silently;
+- one that exports nothing.
 
 ## Limitations and open questions
 

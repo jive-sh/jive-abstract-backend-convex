@@ -4,15 +4,16 @@ import type { PackageJson } from "../../public/manifest";
 import type { CanonicalUrls } from "../convex-deployment-api/interface";
 
 /**
- * The npm package a Convex backend publishes for its callers: the generated `api` and data model types, plus
- * the URLs of the one deployment those functions were pushed to. It is published under the backend package's
- * own name, once per environment, under that environment's dist-tag, so the version a caller installs names
- * the deployment it talks to.
+ * The npm package a Convex backend publishes for its callers: the generated `api` and data model types, the URLs of
+ * the one deployment those functions were pushed to, and the exports of the module `clientExports` names. It is
+ * published under `clientPackageName`, once per environment, under that environment's dist-tag, so the version a
+ * caller installs names the deployment it talks to.
  */
 export interface IClientPackage {
   /**
    * Checks what publishing will need before anything is deployed: `convex.json` asks for static codegen, so
-   * the generated types stand alone without the backend's source, and `convex` is a dependency.
+   * the generated types stand alone without the backend's source, `convex` is a dependency, and the module
+   * `clientExports` names works on its own.
    */
   checkPublishable(packageJson: PackageJson): EffectGen<void, string>;
   /**

@@ -55,8 +55,8 @@ describe("audit", () => {
       expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
       expect(output).toContain("--noEmit -p tsconfig.json");
       expect(output).toContain("Nothing to test: the package has no test file");
-      expect(output).toContain("Checking 3 files with the settings in ");
-      expect(output).toContain("0 problem(s) in 3 files");
+      expect(output).toContain("Checking 4 files with the settings in ");
+      expect(output).toContain("0 problem(s) in 4 files");
       // Nothing is left out: no dependency is missing, and the type check reads every file.
       expect(output).not.toContain("leave out");
       expect(output).not.toContain("The type check doesn't read");

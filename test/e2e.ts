@@ -370,6 +370,7 @@ test(
     const index = fileInTarball(tarball, "index.js");
     expect(index).toContain(`export const convexUrl = ${JSON.stringify(staging.deploymentUrl)};`);
     expect(fileInTarball(tarball, "_generated/api.d.ts")).toContain("latest: FunctionReference<");
+    expect(fileInTarball(tarball, "client-exports.js")).toBe('export const HEALTH_PATH = "/health";\n');
   },
   HOOK_TIMEOUT_MS,
 );

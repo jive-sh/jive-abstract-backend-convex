@@ -37,6 +37,7 @@ export const COMPLETE_MANIFEST: ManifestText = {
     region: '"aws-us-east-1"',
     environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT }),
     clientPackageName: '"@example/server-client"',
+    clientExports: "null",
     afterDeploy: "null",
     provisionWithJive: "null",
   },

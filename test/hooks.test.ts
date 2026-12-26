@@ -12,7 +12,7 @@ import {
   contextFor,
   filesOf,
 } from "./hook-scenarios";
-import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT } from "../src/internal/public/manifest-text.test";
+import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, type ManifestText } from "../src/internal/public/manifest-text.test";
 import { withHookRun, type HookInput, type Reply } from "./run-hook";
 
 /**
@@ -34,6 +34,12 @@ const withCommand = (input: HookInput, matching: string, exitCode: number, stder
 const withEnvironment = (input: HookInput, environment: object): HookInput => ({
   ...input,
   files: filesOf({ ...DEPLOYING, backend: { ...DEPLOYING.backend, environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, ...environment } }) } }),
+});
+
+/** The package's files with a module of its own, which the client passes on. */
+const exportingFrom = (path: string, source: string, manifest: ManifestText): HookInput["files"] => ({
+  ...filesOf({ ...manifest, backend: { ...manifest.backend, clientExports: JSON.stringify({ file: path }) } }),
+  [path]: source,
 });
 
 const TEAM = '{"CONVEX_TEAM_ACCESS_TOKEN":"team-token"}';
@@ -707,9 +713,52 @@ export const convexSiteUrl = "https://happy-otter-123.convex.site";
 /** Which deploy these functions came from. */
 export const deployment = {"environment":"latest","sourceCommitSha":"${SHA}","version":"0.1.0"};
 `);
+        expect(await run.read("dist/client/index.d.ts")).toBe(`export { api } from "./_generated/api.js";
+export type { DataModel, Doc, Id, TableNames } from "./_generated/dataModel.js";
+export declare const convexUrl: string;
+export declare const convexSiteUrl: string;
+export declare const deployment: { readonly environment: string; readonly sourceCommitSha: string; readonly version: string };
+`);
         for (const file of ["api.js", "api.d.ts", "dataModel.d.ts"]) {
           expect(await run.read(`dist/client/_generated/${file}`)).toBe(`// ${file}`);
         }
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "passes on the exports of the module the manifest names, with their types and comments",
+    () => {
+      const source = `/** What an account can choose. */
+export const CHOICES = ["light", "dark"] as const;
+export type Choice = (typeof CHOICES)[number];
+export enum Plan {
+  Free = "free",
+}
+`;
+      return withHookRun({ ...DEPLOY_KEY_DEPLOY, files: exportingFrom("shared/choices.ts", source, manifest) }, async (run) => {
+        expect(run.exitCode).toBe(0);
+        expect(await run.read("dist/client/index.js")).toEndWith(`"version":"0.1.0"};\nexport * from "./client-exports.js";\n`);
+        expect(await run.read("dist/client/index.d.ts")).toEndWith(`readonly version: string };\nexport * from "./client-exports.js";\n`);
+        expect(await run.read("dist/client/client-exports.ts")).toBe(source);
+        expect(await run.read("dist/client/client-exports.js")).toBe(`export const CHOICES = ["light", "dark"];
+export var Plan;
+(function (Plan) {
+    Plan["Free"] = "free";
+})(Plan || (Plan = {}));
+`);
+      });
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "is refused for a module that wouldn't work in it before anything reaches Convex or npm",
+    () =>
+      withHookRun({ ...DEPLOY_KEY_DEPLOY, files: exportingFrom("choices.ts", 'export * from "effect";\n', manifest) }, (run) => {
+        expect(run.calls).toEqual([]);
+        expect(run.stderr).toContain('✗ choices.ts imports "effect", but the client ships it alone: declare what it needs in it\n');
+        expect(run.exitCode).toBe(1);
       }),
     TIMEOUT_MS,
   );
@@ -847,7 +896,7 @@ describe("get-config", () => {
     () =>
       withHookRun({ ...TEAM_TOKEN_DEPLOY, hook: "get-config", files: filesOf(COMPLETE_MANIFEST) }, (run) => {
         expect(run.stdout).toBe(
-          `${cicd}${backend}"environments":{"latest":{"environmentVariables":{},"customDomains":[]}},"clientPackageName":"@example/server-client","afterDeploy":null,"provisionWithJive":null}}\n`,
+          `${cicd}${backend}"environments":{"latest":{"environmentVariables":{},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":null,"afterDeploy":null,"provisionWithJive":null}}\n`,
         );
         expect(run.stderr).toBe("");
         expect(run.exitCode).toBe(0);
@@ -862,11 +911,14 @@ describe("get-config", () => {
         {
           ...TEAM_TOKEN_DEPLOY,
           hook: "get-config",
-          files: filesOf({ ...DEPLOYING, backend: { ...DEPLOYING.backend, provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' } }),
+          files: filesOf({
+            ...DEPLOYING,
+            backend: { ...DEPLOYING.backend, clientExports: '{"file":"choices.ts"}', provisionWithJive: '{"serverUrl":"https://api.jive.sh"}' },
+          }),
         },
         (run) => {
           expect(run.stdout).toBe(
-            `${cicd}${backend}"environments":{"latest":{"environmentVariables":{"GREETING":{"value":"hello"}},"customDomains":[]}},"clientPackageName":"@example/server-client","afterDeploy":{"function":"deploys:record"},"provisionWithJive":{"serverUrl":"https://api.jive.sh"}}}\n`,
+            `${cicd}${backend}"environments":{"latest":{"environmentVariables":{"GREETING":{"value":"hello"}},"customDomains":[]}},"clientPackageName":"@example/server-client","clientExports":{"file":"choices.ts"},"afterDeploy":{"function":"deploys:record"},"provisionWithJive":{"serverUrl":"https://api.jive.sh"}}}\n`,
           );
           expect(run.exitCode).toBe(0);
         },
@@ -888,6 +940,16 @@ describe("build", () => {
       withHookRun(building, (run) => {
         expect(run.calls).toEqual([TYPECHECKED]);
         expect(run.stderr).toBe("Build complete\n");
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "accepts a module the client can pass on",
+    () =>
+      withHookRun({ ...building, files: exportingFrom("choices.ts", 'export const CHOICES = ["light", "dark"] as const;\n', DEPLOYING) }, (run) => {
+        expect(run.calls).toEqual([TYPECHECKED]);
         expect(run.exitCode).toBe(0);
       }),
     TIMEOUT_MS,
@@ -927,6 +989,26 @@ describe("build", () => {
       input: { ...building, files: filesOf({ ...DEPLOYING, fields: Record.remove(DEPLOYING.fields, "dependencies") }) },
       calls: [],
       problem: '"convex" must be in dependencies: the published client declares it as a peer dependency with the same range',
+    },
+    {
+      name: "the module the client passes on is missing",
+      input: { ...building, files: Record.remove(exportingFrom("choices.ts", "", DEPLOYING), "choices.ts") },
+      calls: [],
+      problem: "choices.ts is missing, which jive.backend-convex.clientExports says the client exports",
+    },
+    {
+      name: "the module the client passes on cannot be read, which is not the same as missing",
+      input: { ...building, files: { ...Record.remove(exportingFrom("choices.ts", "", DEPLOYING), "choices.ts"), "choices.ts/file": "" } },
+      calls: [],
+      problem: "Cannot read choices.ts: BadResource: FileSystem.readFile (choices.ts)",
+    },
+    {
+      name: "the client would have no working copy of the module",
+      input: { ...building, files: exportingFrom("choices.ts", 'import "effect";\nexport const api = 1;\n', DEPLOYING) },
+      calls: [],
+      problem:
+        'choices.ts imports "effect", but the client ships it alone: declare what it needs in it\n' +
+        "choices.ts exports api, which is the client's own: give it another name",
     },
     {
       name: "the functions do not typecheck",

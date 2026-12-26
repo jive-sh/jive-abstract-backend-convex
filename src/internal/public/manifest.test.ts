@@ -99,9 +99,25 @@ test("afterDeploy is required: null runs nothing, { function } runs that functio
   expect(() => decode(withoutBackendField("afterDeploy"))).toThrow(/afterDeploy/);
 });
 
-test("the generated JSON Schema offers afterDeploy as an object or null, and says what it is for", () => {
-  expect(JSON.stringify(Schema.toJsonSchemaDocument(PackageJsonSchema))).toContain(
-    '"description":"A function to run once the push succeeds, or null for none."',
+test("clientExports is required: null publishes the generated API alone, { file } adds that module's exports", () => {
+  const clientExports = (text: string) => decode(withBackend({ clientExports: text })).jive["backend-convex"].clientExports;
+  expect(clientExports('{"file":"client-exports.ts"}')).toEqual(Option.some({ file: "client-exports.ts" }));
+  expect(clientExports('{"file":"shared/choices.ts"}')).toEqual(Option.some({ file: "shared/choices.ts" }));
+  expect(clientExports("null")).toEqual(Option.none());
+  expect(() => decode(withoutBackendField("clientExports"))).toThrow(/clientExports/);
+});
+
+test("clientExports names a TypeScript module inside the package", () => {
+  for (const file of ["", "client-exports", "client-exports.js", "client-exports.tsx", "client-exports.d.ts", "/choices.ts", "../choices.ts", "./choices.ts"]) {
+    expect(() => decode(withBackend({ clientExports: JSON.stringify({ file }) }))).toThrow(/clientExports/);
+  }
+});
+
+test("the generated JSON Schema offers afterDeploy and clientExports as an object or null, and says what each is for", () => {
+  const document = JSON.stringify(Schema.toJsonSchemaDocument(PackageJsonSchema));
+  expect(document).toContain('"description":"A function to run once the push succeeds, or null for none."');
+  expect(document).toContain(
+    '"description":"A module of the backend\'s own whose exports the client passes on beside `api`, such as the choices a validator accepts, or null for none."',
   );
 });
 
