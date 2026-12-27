@@ -102,6 +102,8 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
       name: packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName,
       version: releaseVersion(packageJson.version, environment, context.sourceCommitSha),
       registry: registryOf(packageJson),
+      // The manifest names the client to publish it. A private package.json is about the backend, which nothing publishes.
+      isPrivate: false,
     });
   }
 

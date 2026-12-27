@@ -54,7 +54,7 @@ The abstract itself is an ordinary library: it builds and publishes through
   },
   "dependencies": { "convex": "^1.48.0", "effect": "^4.0.0" },
   "devDependencies": {
-    "jive-abstract-backend-convex": "^0.10.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
+    "jive-abstract-backend-convex": "^0.11.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
   },
   "jive": {
     "cicd": {
@@ -241,6 +241,10 @@ Published under `clientPackageName`, with the version and dist-tag `jive-abstrac
 `latest` so `npm install @example/server-client` resolves to it. A deploy whose version is already on the registry, such as
 a push without a version bump, still deploys the functions but leaves the published client alone, so bump `version`
 whenever callers need a new client (a changed `api`, or new URLs).
+
+**The client is published even when the backend's `package.json` says `"private": true`.** That field is about the backend's own
+package, which nothing publishes. The client is another package, and `clientPackageName` names it for publishing. Its manifest
+doesn't get the field.
 
 ```ts
 import { ConvexClient } from "convex/browser";

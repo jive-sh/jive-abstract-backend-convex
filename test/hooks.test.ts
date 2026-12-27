@@ -159,6 +159,19 @@ describe("deploy", () => {
   );
 
   test.concurrent(
+    "publishes the client of a private backend as any other's, since the manifest names it for that",
+    () => {
+      const backend = { ...DEPLOYING, requiredSecrets: ["CONVEX_DEPLOY_KEY"], fields: { ...DEPLOYING.fields, private: "true" } };
+      return withHookRun({ ...DEPLOY_KEY_DEPLOY, files: filesOf(backend) }, async (run) => {
+        expect(run.calls).toEqual(DEPLOY_KEY_CALLS);
+        expect(await run.read("dist/client/package.json")).not.toContain("private");
+        expect(run.exitCode).toBe(0);
+      });
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
     "runs nothing after the push when the manifest names no function",
     () =>
       withHookRun({ ...DEPLOY_KEY_DEPLOY, files: filesOf({ ...COMPLETE_MANIFEST, requiredSecrets: ["CONVEX_DEPLOY_KEY"] }) }, (run) => {
