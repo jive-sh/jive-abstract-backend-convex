@@ -24,7 +24,13 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const environment = Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_"));
 
 async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ readonly exitCode: number; readonly output: string }> {
-  const child = Bun.spawn([...command], { cwd, env: environment, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn([...command], {
+    cwd,
+    env: environment,
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   const [exitCode, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { exitCode, output: stdout + stderr };
 }
@@ -32,7 +38,10 @@ async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ reado
 /** A copy of the fixture as a clone and `bun install` leave it: this checkout stands in for the abstract, and what it has installed for the rest. */
 async function newBackend(name: string): Promise<string> {
   const backend = join(scratch, name);
-  cpSync(join(import.meta.dir, "fixture"), backend, { recursive: true, filter: (source) => !source.endsWith("node_modules") });
+  cpSync(join(import.meta.dir, "fixture"), backend, {
+    recursive: true,
+    filter: (source) => !source.endsWith("node_modules"),
+  });
   writeFileSync(join(backend, ".gitignore"), "node_modules\n");
   mkdirSync(join(backend, "node_modules"));
   const installed = join(checkout, "node_modules");
@@ -52,11 +61,15 @@ describe("audit", () => {
     "passes a backend as it is, having type-checked, linted and format-checked its functions",
     async () => {
       const { exitCode, output } = await audit(await newBackend("as-it-is"));
-      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
+      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({
+        exitCode: 0,
+        output: "",
+      });
       expect(output).toContain("--noEmit -p tsconfig.json");
       expect(output).toContain("Nothing to test: the package has no test file");
       expect(output).toContain("Checking 4 files with the settings in ");
       expect(output).toContain("0 problem(s) in 4 files");
+      expect(output).toContain("0 Convex query scan problem(s)");
       // Nothing is left out: no dependency is missing, and the type check reads every file.
       expect(output).not.toContain("leave out");
       expect(output).not.toContain("The type check doesn't read");
@@ -72,12 +85,20 @@ describe("audit", () => {
       mkdirSync(generated, { recursive: true });
       writeFileSync(join(generated, "dataModel.ts"), 'import type { AnyDataModel } from "convex/server";\n\nexport type TableNames = string;\n');
       const { exitCode, output } = await audit(backend);
-      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({ exitCode: 0, output: "" });
+      expect({ exitCode, output: exitCode === 0 ? "" : output }).toEqual({
+        exitCode: 0,
+        output: "",
+      });
     },
     TIMEOUT_MS,
   );
 
-  const mistakes: ReadonlyArray<{ readonly name: string; readonly file: string; readonly text: string; readonly says: ReadonlyArray<string> }> = [
+  const mistakes: ReadonlyArray<{
+    readonly name: string;
+    readonly file: string;
+    readonly text: string;
+    readonly says: ReadonlyArray<string>;
+  }> = [
     {
       name: "a name nothing uses in a function, which only the lint looks for",
       file: "convex/broken.ts",
@@ -93,7 +114,7 @@ describe("audit", () => {
     {
       name: "a value Convex says can be null that is used as it comes",
       file: "convex/broken.ts",
-      text: 'import { query } from "./_generated/server";\n\nexport const broken = query({ args: {}, handler: async (ctx) => [await ctx.db.query("deploys").first()] });\n',
+      text: 'import { query } from "./_generated/server";\n\nexport const broken = query({ args: {}, handler: async (ctx) => [await ctx.db.query("deploys").withIndex("by_creation_time").first()] });\n',
       says: ["This can be null: pass it to Option.fromNullOr right here.  no-inferred-nullish", "convex/broken.ts:3:66", "✗ type-aware rules failed"],
     },
     {
@@ -136,4 +157,61 @@ describe("audit", () => {
       TIMEOUT_MS,
     );
   });
+
+  const convexScanMistakes: ReadonlyArray<{
+    readonly name: string;
+    readonly file: string;
+    readonly text: string;
+    readonly says: ReadonlyArray<string>;
+  }> = [
+    {
+      name: "an unindexed Convex full-table scan",
+      file: "convex/scan.ts",
+      text: 'import { Option } from "effect";\nimport { query } from "./_generated/server";\n\nexport const scan = query({\n  args: {},\n  handler: async (ctx) => Option.isSome(Option.fromNullOr(await ctx.db.query("deploys").first())),\n});\n',
+      says: ["convex/scan.ts:6:", "Full-table scan is banned", "no-convex-full-table-scan"],
+    },
+    {
+      name: "an unbounded Convex .collect() read",
+      file: "convex/unbounded.ts",
+      text: 'import { query } from "./_generated/server";\n\nexport const all = query({\n  args: {},\n  handler: async (ctx) => await ctx.db.query("deploys").withIndex("by_creation_time").collect(),\n});\n',
+      says: ["convex/unbounded.ts:5:", "Unbounded Convex read is banned", "no-convex-unbounded-read"],
+    },
+  ];
+  convexScanMistakes.forEach(({ name, file, text, says }, index) => {
+    test.concurrent(
+      `fails on ${name}`,
+      async () => {
+        const backend = await newBackend(`convex-scan-${index}`);
+        mkdirSync(join(backend, file, ".."), { recursive: true });
+        writeFileSync(join(backend, file), text);
+        const { exitCode, output } = await audit(backend);
+        for (const each of says) expect(output).toContain(each);
+        expect(exitCode).toBe(1);
+      },
+      TIMEOUT_MS,
+    );
+  });
+});
+
+describe("lint-scans", () => {
+  test.concurrent(
+    "passes a clean Convex package and fails on an unindexed scan",
+    async () => {
+      const clean = await newBackend("lint-scans-clean");
+      const ok = await run([process.execPath, CLI, "lint-scans"], clean);
+      expect({ exitCode: ok.exitCode, output: ok.exitCode === 0 ? "" : ok.output }).toEqual({ exitCode: 0, output: "" });
+      expect(ok.output).toContain("0 Convex query scan problem(s)");
+
+      const dirty = await newBackend("lint-scans-dirty");
+      writeFileSync(
+        join(dirty, "convex/scan.ts"),
+        'import { Option } from "effect";\nimport { query } from "./_generated/server";\n\nexport const scan = query({\n  args: {},\n  handler: async (ctx) => Option.isSome(Option.fromNullOr(await ctx.db.query("deploys").first())),\n});\n',
+      );
+      const bad = await run([process.execPath, CLI, "lint-scans"], dirty);
+      expect(bad.exitCode).toBe(1);
+      expect(bad.output).toContain("convex/scan.ts:6:");
+      expect(bad.output).toContain("no-convex-full-table-scan");
+    },
+    TIMEOUT_MS,
+  );
 });

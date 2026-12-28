@@ -135,7 +135,7 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | --- | --- |
 | `get-config` | Prints the validated `jive` block. |
 | `build` | Checks `convex.json` asks for static codegen, `convex` is a dependency and the `clientExports` module works on its own, then typechecks `convex/` with `tsc`. No push. |
-| `audit` | Type-checks the whole package, runs its tests, lints it and checks its formatting ([what the audit needs](#what-the-audit-needs)). Reaches no deployment itself. |
+| `audit` | Type-checks the whole package, runs its tests, lints it, checks its formatting, and enforces the Convex query-scan rules ([what the audit needs](#what-the-audit-needs)). Reaches no deployment itself. |
 | `deploy-plan` | Ensures the project and the environment's deployment exist, then plans a deploy (`{"deploy":true,"url":…}`) to the first `convexSite` custom domain, else the deployment's `.convex.site` URL. |
 | `upload-artifacts` | Nothing. |
 | `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry. |
@@ -156,6 +156,22 @@ Every check runs whatever the others find, and the audit ends by listing each th
   them. It leaves out `convex/_generated`, which Convex writes.
 - a value that may be absent as Effect's [`Option`](https://effect.website/docs/data-types/option/), made where it arrives:
   `Option.fromNullOr(await ctx.db.get(id))`, `Option.fromUndefinedOr(args.name)`.
+- indexed, bounded Convex database queries. After `jive-library cicd audit`, `jive-backend-convex cicd audit` runs two
+  type-aware Convex query-scan rules across the package's TypeScript files (skipping `_generated/`, `dist/`, and
+  `node_modules/`):
+  - `no-convex-full-table-scan`: rejects `db.query(...)` / `db.system.query(...)` / `db.table(...).query(...)` without
+    `.withIndex(...)` or `.withSearchIndex(...)`, rejects `.fullTableScan()`, rejects implicit widening of a
+    `QueryInitializer` to `Query`/`OrderedQuery`/`AsyncIterable`, and rejects `.filter(...)` over an unbounded system
+    index (`by_creation_time` or `by_id`).
+  - `no-convex-unbounded-read`: rejects `.collect()` and `for await (... of query)` over Convex database queries; use
+    `.take(n)`, `.paginate(...)`, `.first()`, or `.unique()`.
+
+  Both rules inspect Convex's own TypeScript declarations (`QueryInitializer`, `Query`, `OrderedQuery`), so non-Convex
+  `.collect()` methods (for example on Effect streams) and non-Convex `for await` loops are never flagged. Other Convex
+  abstracts and component packages (such as `jive-abstract-organization`, `jive-abstract-connector`, and
+  `@jive-sh/workflow-platform`) can either invoke `jive-backend-convex lint-scans` directly in `jive:cicd:audit` or
+  import `auditConvexScans`, `findConvexScanProblems`, and `formatConvexScanFindings` from
+  `jive-abstract-backend-convex` to enforce the same rules without duplicating them.
 
 A check of the backend's own runs after it, as in `"jive:cicd:audit": "jive-backend-convex cicd audit && bun run check-links"`.
 Before 0.8.0 this hook did nothing, so a backend whose `audit` script doesn't run it isn't linted.

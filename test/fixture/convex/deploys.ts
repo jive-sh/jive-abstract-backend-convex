@@ -13,9 +13,16 @@ export const record = internalMutation({
 /** The newest deploy; before the first one the handler returns nothing, which Convex sends as null. */
 export const latest = query({
   args: {},
-  returns: v.union(v.null(), v.object({ sourceCommitSha: v.string(), environment: v.string(), greeting: v.string() })),
+  returns: v.union(
+    v.null(),
+    v.object({
+      sourceCommitSha: v.string(),
+      environment: v.string(),
+      greeting: v.string(),
+    }),
+  ),
   handler: async (ctx) => {
-    const maybeDeploy = Option.fromNullOr(await ctx.db.query("deploys").order("desc").first());
+    const maybeDeploy = Option.fromNullOr(await ctx.db.query("deploys").withIndex("by_creation_time").order("desc").first());
     return Option.match(maybeDeploy, {
       onNone: () => {},
       onSome: ({ sourceCommitSha, environment }) => ({
