@@ -171,7 +171,9 @@ Every check runs whatever the others find, and the audit ends by listing each th
   abstracts and component packages (such as `jive-abstract-organization`, `jive-abstract-connector`, and
   `@jive-sh/workflow-platform`) can either invoke `jive-backend-convex lint-scans` directly in `jive:cicd:audit` or
   import `auditConvexScans`, `findConvexScanProblems`, and `formatConvexScanFindings` from
-  `jive-abstract-backend-convex` to enforce the same rules without duplicating them.
+  `jive-abstract-backend-convex` to enforce the same rules without duplicating them. When Jive's reusable pipeline sets
+  `JIVE_CI_STEP_TIMINGS_FILE`, `auditConvexScans` records the `audit:lint-scans` sub-step duration through
+  `jive-abstract-library`'s fail-open `withCiStepTiming` helper.
 
 A check of the backend's own runs after it, as in `"jive:cicd:audit": "jive-backend-convex cicd audit && bun run check-links"`.
 Before 0.8.0 this hook did nothing, so a backend whose `audit` script doesn't run it isn't linted.

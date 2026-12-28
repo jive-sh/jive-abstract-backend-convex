@@ -1,4 +1,5 @@
 import { Array as Arr, Effect, Option } from "effect";
+import { withCiStepTiming } from "jive-abstract-library";
 import { existsSync, readdirSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
@@ -437,12 +438,15 @@ export function formatConvexScanFindings(findings: ReadonlyArray<ConvexScanFindi
 
 /** Effect wrapper for CI/CD audit hooks: logs progress and fails with formatted findings if any Convex scan violation is found. */
 export function auditConvexScans(input: ConvexScanInput): Effect.Effect<void, string> {
-  return Effect.gen(function* () {
-    yield* Effect.log("Running Convex query scan rules (no-convex-full-table-scan, no-convex-unbounded-read)");
-    const findings = findConvexScanProblems(input);
-    if (findings.length > 0) {
-      return yield* Effect.fail(`Convex query scan rules failed:\n${formatConvexScanFindings(findings)}`);
-    }
-    yield* Effect.log("0 Convex query scan problem(s)");
-  });
+  return withCiStepTiming(
+    "audit:lint-scans",
+    Effect.gen(function* () {
+      yield* Effect.log("Running Convex query scan rules (no-convex-full-table-scan, no-convex-unbounded-read)");
+      const findings = findConvexScanProblems(input);
+      if (findings.length > 0) {
+        return yield* Effect.fail(`Convex query scan rules failed:\n${formatConvexScanFindings(findings)}`);
+      }
+      yield* Effect.log("0 Convex query scan problem(s)");
+    }),
+  );
 }

@@ -1,8 +1,9 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
+import { CI_STEP_TIMINGS_ENV } from "jive-abstract-library";
 import { auditConvexScans, findConvexScanProblems, formatConvexScanFindings } from "./convex-scans";
 
 const root = resolve(import.meta.dir, "../../..");
@@ -226,5 +227,20 @@ export async function allowed() {
     maybeFiles: Option.some(["src/good.ts"]),
   });
   expect(findings).toEqual([]);
-  await Effect.runPromise(auditConvexScans({ rootDir: dir, maybeFiles: Option.none() }));
+  const timingsFile = join(dir, "timings.jsonl");
+  const maybePrevious = Option.fromUndefinedOr(process.env[CI_STEP_TIMINGS_ENV]);
+  process.env[CI_STEP_TIMINGS_ENV] = timingsFile;
+  try {
+    await Effect.runPromise(auditConvexScans({ rootDir: dir, maybeFiles: Option.none() }));
+  } finally {
+    if (Option.isSome(maybePrevious)) {
+      process.env[CI_STEP_TIMINGS_ENV] = maybePrevious.value;
+    } else {
+      delete process.env[CI_STEP_TIMINGS_ENV];
+    }
+  }
+  const Entry = Schema.fromJsonString(Schema.Struct({ step: Schema.String, startedAtMs: Schema.Number, durationMs: Schema.Number, outcome: Schema.String }));
+  const recorded = Schema.decodeSync(Entry)(readFileSync(timingsFile, "utf8").trim());
+  expect({ step: recorded.step, outcome: recorded.outcome }).toEqual({ step: "audit:lint-scans", outcome: "success" });
+  expect(recorded.durationMs).toBeGreaterThanOrEqual(0);
 }, 30_000);
