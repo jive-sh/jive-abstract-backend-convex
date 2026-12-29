@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Record } from "effect";
-import { currentEnvironment } from "jive-abstract-library";
+import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -20,8 +20,11 @@ const ABSTRACT = "jive-abstract-backend-convex";
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "backend-convex-audit-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-/** This process's environment without Convex credentials or outer Jive CI variables: no test here may reach a deployment or inherit an outer JIVE_BUILD_TARGET. */
-const environment = Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_"));
+/** This process's environment without Convex credentials or outer Jive CI variables, and with CI telemetry disabled for isolated test subprocesses. */
+const environment: Readonly<Record<string, string>> = {
+  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_")),
+  [CI_TELEMETRY_DISABLED_ENV]: "1",
+};
 
 async function run(
   command: ReadonlyArray<string>,
