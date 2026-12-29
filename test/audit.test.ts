@@ -23,10 +23,14 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 /** This process's environment without a Convex credential: no test here may reach a deployment. */
 const environment = Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_"));
 
-async function run(command: ReadonlyArray<string>, cwd: string): Promise<{ readonly exitCode: number; readonly output: string }> {
+async function run(
+  command: ReadonlyArray<string>,
+  cwd: string,
+  extraEnv: Readonly<Record<string, string>> = {},
+): Promise<{ readonly exitCode: number; readonly output: string }> {
   const child = Bun.spawn([...command], {
     cwd,
-    env: environment,
+    env: { ...environment, ...extraEnv },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -51,9 +55,9 @@ async function newBackend(name: string): Promise<string> {
   return backend;
 }
 
-async function audit(backend: string): Promise<{ readonly exitCode: number; readonly output: string }> {
+async function audit(backend: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ readonly exitCode: number; readonly output: string }> {
   expect((await run(["git", "add", "--all"], backend)).exitCode).toBe(0);
-  return await run([process.execPath, CLI, "cicd", "audit"], backend);
+  return await run([process.execPath, CLI, "cicd", "audit"], backend, extraEnv);
 }
 
 describe("audit", () => {
@@ -73,6 +77,22 @@ describe("audit", () => {
       // Nothing is left out: no dependency is missing, and the type check reads every file.
       expect(output).not.toContain("leave out");
       expect(output).not.toContain("The type check doesn't read");
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "passes when JIVE_BUILD_TARGET is base and fails on an unknown target",
+    async () => {
+      const backend = await newBackend("build-target-base");
+      const okBase = await audit(backend, { JIVE_BUILD_TARGET: "base" });
+      expect({ exitCode: okBase.exitCode, output: okBase.exitCode === 0 ? "" : okBase.output }).toEqual({
+        exitCode: 0,
+        output: "",
+      });
+      const badTarget = await audit(backend, { JIVE_BUILD_TARGET: "darwin-arm64" });
+      expect(badTarget.exitCode).toBe(1);
+      expect(badTarget.output).toContain('Unknown JIVE_BUILD_TARGET "darwin-arm64". Expected "base".');
     },
     TIMEOUT_MS,
   );

@@ -14,14 +14,16 @@ The abstract itself is an ordinary library: it builds and publishes through
 
 ## Vocabulary
 
-- **Environment**: a deploy target named in `jive.cicd.deploy.branches` (for example `latest` or `Staging`),
-  plus `Preview` when previews are on. See Jive's [CI/CD contract](https://github.com/jive-sh/jive/blob/main/CICD_API.md).
+- **Environment**: a deploy target declared in `jive["backend-convex"].environments` (for example `latest` or `Staging`,
+  deployed on `main`), plus `Preview` when declared for pull requests and manual runs on non-`main` branches. See Jive's
+  [CI/CD contract](https://github.com/jive-sh/jive/blob/main/CICD_API.md).
 - **Deployment**: a Convex backend instance in a project. Every named environment gets its own production-type
   deployment whose [reference](https://docs.convex.dev/production/multiple-deployments) is the environment name
   in lowercase. `Preview` gets a [preview deployment](https://docs.convex.dev/production/multiple-deployments#preview)
   per pull request (`pr-<number>`), which Convex deletes after its retention period.
-- **Credential**: what every hook authenticates to Convex with. A package lists exactly one of two in
-  `jive.cicd.requiredSecrets`, and that one is used:
+- **Credential**: what every hook authenticates to Convex with. A package sets `jive["backend-convex"].credential` to
+  one of two secret names (or, during legacy `jive.cicd` transition, lists exactly one in `jive.cicd.requiredSecrets`),
+  and that one is used:
   - **Team access token** (`CONVEX_TEAM_ACCESS_TOKEN`): a Convex [team token](https://docs.convex.dev/management-api#authorization),
     the only credential the Management API takes. The hooks create the project and deployments, add custom domains,
     and for each push mint a [deploy key](https://docs.convex.dev/cli/deploy-key-types) for that one deployment,
@@ -44,7 +46,7 @@ The abstract itself is an ordinary library: it builds and publishes through
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-backend-convex cicd get-config",
+    "jive:cicd:build:plan": "jive-backend-convex cicd build-plan",
     "jive:cicd:build": "jive-backend-convex cicd build",
     "jive:cicd:audit": "jive-backend-convex cicd audit",
     "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
@@ -54,21 +56,16 @@ The abstract itself is an ordinary library: it builds and publishes through
   },
   "dependencies": { "convex": "^1.48.0", "effect": "^4.0.0" },
   "devDependencies": {
-    "jive-abstract-backend-convex": "^0.11.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
+    "jive-abstract-backend-convex": "^0.16.0", "@types/bun": "^1.3.14", "@types/node": "^22", "typescript": "^5.9.3"
   },
   "jive": {
-    "cicd": {
-      "deploy": { "verb": "Deploy to", "branches": { "main": ["latest"] }, "previews": false, "sequentially": true },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": ["CONVEX_TEAM_ACCESS_TOKEN"]  // or ["CONVEX_DEPLOY_KEY"], never both
-    },
     "backend-convex": {
       "team": 551884,
       "project": "example-server",
       "clientPackageName": "@example/server-client",
       "clientExports": null,
       "region": "aws-us-east-1",
+      "credential": "CONVEX_TEAM_ACCESS_TOKEN", // or "CONVEX_DEPLOY_KEY"
       "environments": {
         "latest": {
           "environmentVariables": {
@@ -116,8 +113,9 @@ validate the manifest as you type. Every field is required, so the schema lists 
 | `clientPackageName` | The npm name the client is published under, such as `@example/server-client`. Its version check and its publish both use this name. |
 | `clientExports` | `{ "file": "client-exports.ts" }`, a module of the backend whose exports the client passes on ([below](#the-backends-own-exports)), or `null` for none. Required since 0.9.0. |
 | `region` | Region for deployments the abstract creates. An existing deployment never moves. |
-| `environments` | One entry per environment, no more and no fewer; checked when the manifest is read. |
-| `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; `jive.cicd.requiredSecrets` must list the secret (only listed secrets reach the deploy job), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
+| `credential` | `"CONVEX_TEAM_ACCESS_TOKEN"` or `"CONVEX_DEPLOY_KEY"`. Required when `jive.cicd` is omitted. |
+| `environments` | One entry per deploy environment. Non-`Preview` entries deploy sequentially on `main` pushes and manual runs; a `Preview` entry deploys on pull requests and manual runs on non-`main` branches. (When legacy `jive.cicd` is still present, entries must match `jive.cicd.deploy.branches` and `previews`.) |
+| `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; unified `deploy-plan` automatically includes each declared `fromSecret` in that environment's `requiredSecrets` (under legacy `jive.cicd`, `jive.cicd.requiredSecrets` must list it), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
 | `environments.*.customDomains` | `domain`, `destination` (`convexCloud` for the client API, `convexSite` for HTTP actions, see [custom domains](https://docs.convex.dev/production/custom-domains)) and `canonical`. Must be empty for `Preview`. |
 | `afterDeploy` | A function run after every push with `{ "sourceCommitSha", "environment" }`, or `null`. It may be internal. |
 
@@ -133,12 +131,14 @@ validate the manifest as you type. Every field is required, so the schema lists 
 
 | Hook | Behavior |
 | --- | --- |
-| `get-config` | Prints the validated `jive` block. |
-| `build` | Checks `convex.json` asks for static codegen, `convex` is a dependency and the `clientExports` module works on its own, then typechecks `convex/` with `tsc`. No push. |
-| `audit` | Type-checks the whole package, runs its tests, lints it, checks its formatting, and enforces the Convex query-scan rules ([what the audit needs](#what-the-audit-needs)). Reaches no deployment itself. |
-| `deploy-plan` | Ensures the project and the environment's deployment exist, then plans a deploy (`{"deploy":true,"url":…}`) to the first `convexSite` custom domain, else the deployment's `.convex.site` URL. |
+| `build-plan` | Validates `package.json` and prints a `BuildPlan` with a `base` build task (requiring no secrets) and a post-matrix `assemble` config requesting the Convex credential only when the current run will plan a deploy. |
+| `build` | Checks `convex.json` asks for static codegen, `convex` is a dependency and the `clientExports` module works on its own, then typechecks `convex/` with `tsc`. Accepts `JIVE_BUILD_TARGET=base` or unset and leaves `dist/` untouched. No push. |
+| `audit` | Type-checks the whole package, runs its tests, lints it, checks its formatting, and enforces the Convex query-scan rules ([what the audit needs](#what-the-audit-needs)). Accepts `JIVE_BUILD_TARGET=base` or unset. Reaches no deployment itself. |
+| `deploy-plan` | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset): selects environments for `JIVE_PIPELINE_CONTEXT`, resolves each deployment's URL (first `convexSite` custom domain, else `.convex.site`), and prints a `UnifiedDeployPlan` with exact per-task `requiredSecrets` (or empty `tasks: []` on non-deploying branches/PRs without touching Convex). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy fallback), prints `{"deploy":true,"url":…}` for that single environment. |
 | `upload-artifacts` | Nothing. |
 | `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry. |
+
+`get-config` remains available as a transitional fallback for unmigrated packages that still keep `jive.cicd` and `jive:cicd:get-config`.
 
 ### What the audit needs
 
@@ -194,7 +194,7 @@ audit accepts; `test/convex-absence.test.ts` runs them all.
 
 ### Deploying with a production deploy key
 
-With `CONVEX_DEPLOY_KEY` in `requiredSecrets`, each step uses the key, or cannot run:
+With `credential: "CONVEX_DEPLOY_KEY"` (or `CONVEX_DEPLOY_KEY` in legacy `jive.cicd.requiredSecrets`), each step uses the key, or cannot run:
 
 | Step | With a deploy key | Source |
 | --- | --- | --- |
@@ -315,8 +315,9 @@ or in part:
   Nothing yet stops a change that breaks those callers.
 - **Self-hosted Convex** (`CONVEX_SELF_HOSTED_URL`) is not an environment kind yet. The deployment and
   credential handling are behind one module each, so a self-hosted target can be added as another kind.
-- **Either credential is long-lived** and is exposed to every pull-request build, because Jive's
-  `requiredSecrets` is enforced in the build job. A deploy key's reach is one deployment; a team token's, the team.
+- **Either credential is long-lived.** In plan mode, `build` and `audit` receive no secrets; `assemble` receives the
+  Convex credential only on runs that plan a deploy (and `deploy` receives the Convex credential, `NPM_TOKEN`, and any
+  declared `fromSecret` variables). A deploy key's reach is one deployment; a team token's, the team.
 - **A deploy key's deployment is found through Convex's CLI endpoints**, which Convex does not document; a change
   there breaks deploy-key runs, with the reply quoted in the error.
 - With a deploy key, canonical URLs are only read, never set: the manifest allows no custom domains, and listing

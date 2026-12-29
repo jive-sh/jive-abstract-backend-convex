@@ -18,15 +18,19 @@ export const BACKEND_CONVEX_KEY = "backend-convex";
  */
 export const TEAM_ACCESS_TOKEN_SECRET = "CONVEX_TEAM_ACCESS_TOKEN";
 export const DEPLOY_KEY_SECRET = "CONVEX_DEPLOY_KEY";
-export type ConvexCredentialSecret = typeof TEAM_ACCESS_TOKEN_SECRET | typeof DEPLOY_KEY_SECRET;
+export const ConvexCredentialSecretSchema = Schema.Literals([TEAM_ACCESS_TOKEN_SECRET, DEPLOY_KEY_SECRET]).annotate({
+  description:
+    'Convex credential secret name ("CONVEX_TEAM_ACCESS_TOKEN" for a team token reaching the Management API, or "CONVEX_DEPLOY_KEY" for a production deploy key targeting one deployment). Required when jive.cicd is omitted.',
+});
+export type ConvexCredentialSecret = typeof ConvexCredentialSecretSchema.Type;
 const CREDENTIAL_SECRETS: ReadonlyArray<ConvexCredentialSecret> = [TEAM_ACCESS_TOKEN_SECRET, DEPLOY_KEY_SECRET];
 
 /** The secrets the pipeline passes to the package's hooks; a manifest that leaves the list out names none. */
-function requiredSecretsOf(cicd: CicdConfig): ReadonlyArray<string> {
+export function requiredSecretsOf(cicd: CicdConfig): ReadonlyArray<string> {
   return Option.getOrElse(Option.fromUndefinedOr(cicd.requiredSecrets), () => []);
 }
 
-/** The credential secrets a package lists; a valid manifest lists exactly one. */
+/** The credential secrets a package lists in legacy `jive.cicd.requiredSecrets`; a valid legacy manifest lists exactly one. */
 export function listedCredentialSecrets(cicd: CicdConfig): ReadonlyArray<ConvexCredentialSecret> {
   const requiredSecrets = requiredSecretsOf(cicd);
   return CREDENTIAL_SECRETS.filter((secret) => requiredSecrets.includes(secret));
@@ -175,13 +179,13 @@ export const BackendConvexSchema = Schema.Struct({
     "A module of the backend's own whose exports the client passes on beside `api`, such as the choices a validator accepts, or null for none.",
   ),
   afterDeploy: settingOrNull(AfterDeploy, "A function to run once the push succeeds, or null for none."),
+  credential: Schema.OptionFromOptionalKey(ConvexCredentialSecretSchema),
 });
 export type BackendConvexConfig = typeof BackendConvexSchema.Type;
 
-function environmentsProblems(backend: BackendConvexConfig, deployTargets: ReadonlyArray<string>, previews: boolean): ReadonlyArray<string> {
+function legacyTargetsProblems(backend: BackendConvexConfig, deployTargets: ReadonlyArray<string>, previews: boolean): ReadonlyArray<string> {
   const problems: Array<string> = [];
-  const environments = Object.entries(backend.environments);
-  const names = environments.map(([name]) => name);
+  const names = Object.keys(backend.environments);
   const expected = [...deployTargets, ...(previews ? ["Preview"] : [])];
 
   for (const target of expected) {
@@ -190,6 +194,12 @@ function environmentsProblems(backend: BackendConvexConfig, deployTargets: Reado
   for (const name of names) {
     if (!expected.includes(name)) problems.push(`jive.${BACKEND_CONVEX_KEY}.environments."${name}" is not a deploy target in jive.cicd.deploy`);
   }
+  return problems;
+}
+
+function environmentShapeProblems(backend: BackendConvexConfig): ReadonlyArray<string> {
+  const problems: Array<string> = [];
+  const environments = Object.entries(backend.environments);
 
   const seen = new Map<string, string>();
   for (const [name, config] of environments) {
@@ -226,9 +236,15 @@ function environmentsProblems(backend: BackendConvexConfig, deployTargets: Reado
  * What a production deploy key cannot do, since only the Management API, which takes a team access token, can:
  * create a preview deployment per pull request, or add custom domains.
  */
-function deployKeyProblems(backend: BackendConvexConfig, previews: boolean): ReadonlyArray<string> {
+function deployKeyProblems(backend: BackendConvexConfig, previews: boolean, hasLegacyCicd: boolean): ReadonlyArray<string> {
   const problems: Array<string> = [];
-  if (previews) problems.push(`jive.cicd.deploy.previews needs ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`);
+  if (previews) {
+    problems.push(
+      hasLegacyCicd
+        ? `jive.cicd.deploy.previews needs ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`
+        : `Preview deployments need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`,
+    );
+  }
   for (const [name, config] of Object.entries(backend.environments)) {
     if (config.customDomains.length > 0) {
       problems.push(
@@ -251,29 +267,59 @@ function unlistedSecretProblems(backend: BackendConvexConfig, requiredSecrets: R
 }
 
 /**
- * The whole package.json. Checks that span `jive.cicd` and this abstract's block run here, at decode: an
- * environment the pipeline would deploy with no configuration, or configuration nothing deploys, fails
- * `get-config` instead of a deploy.
+ * The whole package.json. Checks that span `jive.cicd` (when present) and this abstract's block run here, at decode:
+ * an environment the pipeline would deploy with no configuration, or configuration nothing deploys, fails `build-plan`
+ * (or legacy `get-config`) instead of a deploy.
  */
 export const PackageJsonSchema = makeJivePackageJsonSchema({ [BACKEND_CONVEX_KEY]: BackendConvexSchema }).check(
   Schema.makeFilter((packageJson) => {
-    const { cicd } = packageJson.jive;
+    const maybeCicd = packageJson.jive.cicd;
     const backend = packageJson.jive[BACKEND_CONVEX_KEY];
-    const credentials = listedCredentialSecrets(cicd);
+    if (Option.isSome(maybeCicd)) {
+      const cicd = maybeCicd.value;
+      const credentials = listedCredentialSecrets(cicd);
+      const maybeListed = credentials.length === 1 ? Arr.head(credentials) : Option.none();
+      const credentialMismatch =
+        Option.isSome(backend.credential) && Option.isSome(maybeListed) && backend.credential.value !== maybeListed.value
+          ? [`jive.${BACKEND_CONVEX_KEY}.credential is "${backend.credential.value}", but jive.cicd.requiredSecrets lists "${maybeListed.value}"`]
+          : [];
+      const problems = [
+        ...legacyTargetsProblems(backend, [...new Set(Object.values(cicd.deploy.branches).flat())], cicd.deploy.previews),
+        ...environmentShapeProblems(backend),
+        ...(credentials.length === 1
+          ? []
+          : [
+              `jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`,
+            ]),
+        ...credentialMismatch,
+        ...(Option.contains(maybeListed, DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, cicd.deploy.previews, true) : []),
+        ...unlistedSecretProblems(backend, requiredSecretsOf(cicd)),
+      ];
+      return problems.length === 0 ? true : problems.join("\n");
+    }
+
+    const hasPreview = Object.keys(backend.environments).some((name) => isEnvironment(name, PREVIEW_ENVIRONMENT));
     const problems = [
-      ...environmentsProblems(backend, [...new Set(Object.values(cicd.deploy.branches).flat())], cicd.deploy.previews),
-      ...(credentials.length === 1
+      ...environmentShapeProblems(backend),
+      ...(Option.isSome(backend.credential)
         ? []
-        : [
-            `jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`,
-          ]),
-      ...(Option.contains(Arr.head(credentials), DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, cicd.deploy.previews) : []),
-      ...unlistedSecretProblems(backend, requiredSecretsOf(cicd)),
+        : [`jive.${BACKEND_CONVEX_KEY}.credential must be "${TEAM_ACCESS_TOKEN_SECRET}" or "${DEPLOY_KEY_SECRET}" when jive.cicd is omitted`]),
+      ...(Option.contains(backend.credential, DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, hasPreview, false) : []),
     ];
     return problems.length === 0 ? true : problems.join("\n");
   }),
 );
 export type PackageJson = typeof PackageJsonSchema.Type;
+
+/** The Convex credential secret declared by this package (`jive["backend-convex"].credential` or legacy `jive.cicd.requiredSecrets`). */
+export function credentialSecretOf(packageJson: PackageJson): Option.Option<ConvexCredentialSecret> {
+  const maybeDeclared = packageJson.jive[BACKEND_CONVEX_KEY].credential;
+  if (Option.isSome(maybeDeclared)) return maybeDeclared;
+  return Option.flatMap(packageJson.jive.cicd, (cicd) => {
+    const listed = listedCredentialSecrets(cicd);
+    return listed.length === 1 ? Arr.head(listed) : Option.none();
+  });
+}
 
 /** The `jive` block `get-config` prints. */
 export const JivePackageConfig = PackageJsonSchema.fields.jive;

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Record } from "effect";
+import { Record, Schema } from "effect";
+import { BuildPlan, UnifiedDeployPlan } from "jive-abstract-library";
 import {
   DEPLOYING,
   DEPLOYMENT,
@@ -12,7 +13,14 @@ import {
   contextFor,
   filesOf,
 } from "./hook-scenarios";
-import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, type ManifestText } from "../src/internal/public/manifest-text.test";
+import {
+  COMPLETE_MANIFEST,
+  COMPLETE_PLAN_MANIFEST,
+  EMPTY_ENVIRONMENT,
+  planManifestText,
+  type ManifestText,
+  type PlanManifestText,
+} from "../src/internal/public/manifest-text.test";
 import { withHookRun, type HookInput, type Reply } from "./run-hook";
 
 /**
@@ -1025,3 +1033,281 @@ test.concurrent(
     }),
   TIMEOUT_MS,
 );
+
+const decodeBuildPlanStrict = Schema.decodeUnknownSync(Schema.fromJsonString(BuildPlan), { onExcessProperty: "error" });
+const decodeUnifiedDeployPlanStrict = Schema.decodeUnknownSync(Schema.fromJsonString(UnifiedDeployPlan), { onExcessProperty: "error" });
+
+const planFilesOf = (manifest: PlanManifestText): Readonly<Record<string, string>> => ({
+  "package.json": planManifestText(manifest),
+  "convex.json": '{"codegen":{"staticApi":true,"staticDataModel":true}}',
+  "convex/_generated/api.js": "// api.js",
+  "convex/_generated/api.d.ts": "// api.d.ts",
+  "convex/_generated/dataModel.d.ts": "// dataModel.d.ts",
+});
+
+const contextOn = (sourceBranch: string, event: object) =>
+  JSON.stringify({ provider: "Github", repository: { owner: "example", name: "server" }, sourceBranch, sourceCommitSha: SHA, event });
+
+describe("build-plan", () => {
+  const planManifest: PlanManifestText = {
+    ...COMPLETE_PLAN_MANIFEST,
+    backend: { ...COMPLETE_PLAN_MANIFEST.backend, credential: '"CONVEX_DEPLOY_KEY"' },
+  };
+
+  test.concurrent(
+    "emits base build task and deploy-gated assemble secrets for a plan-mode manifest without jive.cicd",
+    () =>
+      withHookRun(
+        {
+          ...DEPLOY_KEY_DEPLOY,
+          hook: "build-plan",
+          environment: { JIVE_PIPELINE_CONTEXT: contextOn("main", { type: "COMMIT" }) },
+          files: planFilesOf(planManifest),
+        },
+        (run) => {
+          expect(run.calls).toEqual([]);
+          expect(run.stderr).toBe("");
+          expect(run.exitCode).toBe(0);
+          expect(decodeBuildPlanStrict(run.stdout)).toEqual({
+            tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+            ordering: "parallel",
+            assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "emits empty assemble requiredSecrets on a non-deploying branch or PR without Preview",
+    () =>
+      withHookRun(
+        {
+          ...DEPLOY_KEY_DEPLOY,
+          hook: "build-plan",
+          environment: { JIVE_PIPELINE_CONTEXT: contextOn("feature/test", { type: "PULL_REQUEST", id: "42", destinationBranch: "main" }) },
+          files: planFilesOf(planManifest),
+        },
+        (run) => {
+          expect(run.calls).toEqual([]);
+          expect(run.stderr).toBe("");
+          expect(run.exitCode).toBe(0);
+          expect(decodeBuildPlanStrict(run.stdout)).toEqual({
+            tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+            ordering: "parallel",
+            assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails loudly on an invalid manifest without polluting stdout",
+    () =>
+      withHookRun(
+        {
+          ...DEPLOY_KEY_DEPLOY,
+          hook: "build-plan",
+          environment: { JIVE_PIPELINE_CONTEXT: contextOn("main", { type: "COMMIT" }) },
+          files: planFilesOf({ ...planManifest, backend: Record.remove(planManifest.backend, "credential") }),
+        },
+        (run) => {
+          expect(run.stdout).toBe("");
+          expect(run.stderr).toContain('jive.backend-convex.credential must be "CONVEX_TEAM_ACCESS_TOKEN" or "CONVEX_DEPLOY_KEY"');
+          expect(run.exitCode).toBe(1);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+});
+
+describe("unified deploy-plan", () => {
+  const deployKeyPlanManifest: PlanManifestText = {
+    ...COMPLETE_PLAN_MANIFEST,
+    backend: {
+      ...COMPLETE_PLAN_MANIFEST.backend,
+      credential: '"CONVEX_DEPLOY_KEY"',
+      environments: JSON.stringify({
+        latest: {
+          ...EMPTY_ENVIRONMENT,
+          environmentVariables: {
+            GREETING: { value: "hello" },
+            WEBHOOK_SECRET: { fromSecret: "WEBHOOK_SECRET" },
+          },
+        },
+      }),
+    },
+  };
+
+  test.concurrent(
+    "plans Deploy to latest on main COMMIT for a plan-mode manifest without jive.cicd",
+    () =>
+      withHookRun(
+        {
+          ...DEPLOY_KEY_DEPLOY,
+          hook: "deploy-plan",
+          environment: {
+            CONVEX_DEPLOY_KEY: DEPLOY_KEY,
+            JIVE_PIPELINE_CONTEXT: contextOn("main", { type: "COMMIT" }),
+          },
+          files: planFilesOf(deployKeyPlanManifest),
+        },
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
+            tasks: [
+              {
+                name: "Deploy to latest",
+                environment: "latest",
+                url: "https://happy-otter-123.convex.site",
+                runsOn: "ubuntu-latest",
+                requiredSecrets: ["CONVEX_DEPLOY_KEY", "NPM_TOKEN", "WEBHOOK_SECRET"],
+              },
+            ],
+            ordering: "sequential",
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "emits empty tasks without calling Convex on a non-deploying branch or PR without Preview",
+    () =>
+      withHookRun(
+        {
+          ...DEPLOY_KEY_DEPLOY,
+          hook: "deploy-plan",
+          environment: {
+            JIVE_PIPELINE_CONTEXT: contextOn("verify/build-plan-aot", { type: "COMMIT" }),
+          },
+          files: planFilesOf(deployKeyPlanManifest),
+        },
+        (run) => {
+          expect(run.calls).toEqual([]);
+          expect(run.exitCode).toBe(0);
+          expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
+            tasks: [],
+            ordering: "sequential",
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "plans Deploy to Preview on PULL_REQUEST when Preview is declared in environments",
+    () =>
+      withHookRun(
+        {
+          ...withConvex(TEAM_TOKEN_DEPLOY, {
+            [LIST_DEPLOYMENTS]: {
+              status: 200,
+              body: JSON.stringify([
+                {
+                  name: "calm-newt-1",
+                  deploymentType: "preview",
+                  reference: "preview/pr-42",
+                  deploymentUrl: "https://calm-newt-1.convex.cloud",
+                  kind: "cloud",
+                  previewIdentifier: "pr-42",
+                },
+              ]),
+            },
+            "GET https://calm-newt-1.convex.cloud/api/v1/get_canonical_urls": ok({
+              convexCloudUrl: "https://calm-newt-1.convex.cloud",
+              convexSiteUrl: "https://calm-newt-1.convex.site",
+            }),
+          }),
+          hook: "deploy-plan",
+          environment: {
+            CONVEX_TEAM_ACCESS_TOKEN: "team-token",
+            JIVE_PIPELINE_CONTEXT: contextOn("feature/preview", { type: "PULL_REQUEST", id: "42", destinationBranch: "main" }),
+          },
+          files: planFilesOf({
+            ...COMPLETE_PLAN_MANIFEST,
+            backend: {
+              ...COMPLETE_PLAN_MANIFEST.backend,
+              environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }),
+            },
+          }),
+        },
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
+            tasks: [
+              {
+                name: "Deploy to Preview",
+                environment: "Preview",
+                url: "https://calm-newt-1.convex.site",
+                runsOn: "ubuntu-latest",
+                requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN"],
+              },
+            ],
+            ordering: "sequential",
+          });
+        },
+      ),
+    TIMEOUT_MS,
+  );
+});
+
+describe("get-config and JIVE_BUILD_TARGET handling", () => {
+  test.concurrent(
+    "get-config fails clearly when jive.cicd is omitted from a migrated manifest",
+    () =>
+      withHookRun(
+        {
+          ...TEAM_TOKEN_DEPLOY,
+          hook: "get-config",
+          environment: {},
+          files: planFilesOf(COMPLETE_PLAN_MANIFEST),
+        },
+        (run) => {
+          expect(run.stdout).toBe("");
+          expect(run.stderr).toContain("jive.cicd is missing from package.json");
+          expect(run.exitCode).toBe(1);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "build handles JIVE_BUILD_TARGET=base cleanly and preserves existing dist/ artifacts",
+    () =>
+      withHookRun(
+        {
+          ...TEAM_TOKEN_DEPLOY,
+          hook: "build",
+          environment: { ...TEAM_TOKEN_JOB, JIVE_BUILD_TARGET: "base" },
+          files: { ...planFilesOf(COMPLETE_PLAN_MANIFEST), "dist/marker.txt": "keep-me\n" },
+        },
+        async (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(run.stderr).toBe("Build complete\n");
+          expect(await run.read("dist/marker.txt")).toBe("keep-me\n");
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "build rejects an unknown JIVE_BUILD_TARGET",
+    () =>
+      withHookRun(
+        {
+          ...TEAM_TOKEN_DEPLOY,
+          hook: "build",
+          environment: { ...TEAM_TOKEN_JOB, JIVE_BUILD_TARGET: "darwin-arm64" },
+          files: planFilesOf(COMPLETE_PLAN_MANIFEST),
+        },
+        (run) => {
+          expect(run.calls).toEqual([]);
+          expect(run.stderr).toEndWith('✗ Unknown JIVE_BUILD_TARGET "darwin-arm64". Expected "base".\n');
+          expect(run.exitCode).toBe(1);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+});

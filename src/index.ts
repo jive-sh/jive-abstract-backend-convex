@@ -6,11 +6,13 @@
 export {
   BACKEND_CONVEX_KEY,
   BackendConvexSchema,
+  ConvexCredentialSecretSchema,
   DEPLOY_KEY_SECRET,
   JivePackageConfig,
   PackageJsonSchema,
   TEAM_ACCESS_TOKEN_SECRET,
   type BackendConvexConfig,
+  type ConvexCredentialSecret,
   type CustomDomain,
   type EnvironmentConfig,
   type EnvironmentVariable,

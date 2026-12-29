@@ -3,7 +3,11 @@ import { name as PACKAGE_NAME } from "../../../package.json";
 import type { BackendModules } from "../modules";
 import { layerLive } from "./layer";
 
-export const { makeCicdCommand, makePipelineCommand, makeDeployCommand, makeDeployPlanCommand }: CicdCommandFactory<BackendModules> = makeCicdCommandFactory(
-  layerLive,
-  { abstraction: PACKAGE_NAME },
-);
+export const {
+  makeCicdCommand,
+  makeBuildPlanCommand,
+  makePipelineCommand,
+  makeDeployCommand,
+  makeDeployPlanCommand,
+  makeUnifiedDeployPlanCommand,
+}: CicdCommandFactory<BackendModules> = makeCicdCommandFactory(layerLive, { abstraction: PACKAGE_NAME });

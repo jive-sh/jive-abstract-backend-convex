@@ -1,9 +1,18 @@
 import { expect, test } from "bun:test";
 import { Option, Record, Schema } from "effect";
-import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, manifestText, type ManifestText } from "./manifest-text.test";
-import { PackageJsonSchema } from "./manifest";
+import {
+  COMPLETE_MANIFEST,
+  COMPLETE_PLAN_MANIFEST,
+  EMPTY_ENVIRONMENT,
+  manifestText,
+  planManifestText,
+  type ManifestText,
+  type PlanManifestText,
+} from "./manifest-text.test";
+import { PackageJsonSchema, credentialSecretOf } from "./manifest";
 
 const decode = (manifest: ManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(manifestText(manifest));
+const decodePlan = (manifest: PlanManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(planManifestText(manifest));
 const withBackend = (fields: Readonly<Record<string, string>>): ManifestText => ({
   ...COMPLETE_MANIFEST,
   backend: { ...COMPLETE_MANIFEST.backend, ...fields },
@@ -80,7 +89,7 @@ test("a deploy key cannot create preview deployments or add custom domains", () 
   expect(() => decode({ ...withEnvironments({ latest: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }), requiredSecrets })).toThrow(
     /"latest" declares custom domains, which need CONVEX_TEAM_ACCESS_TOKEN/,
   );
-  expect(decode(previewing).jive.cicd.deploy.previews).toBe(true);
+  expect(Option.map(decode(previewing).jive.cicd, (cicd) => cicd.deploy.previews)).toEqual(Option.some(true));
 });
 
 test.each(["null", '{"serverUrl":"https://api.jive.sh"}'])(
@@ -124,4 +133,60 @@ test("clientPackageName is required and must be an npm package name", () => {
   expect(decode(COMPLETE_MANIFEST).jive["backend-convex"].clientPackageName).toBe("@example/server-client");
   expect(() => decode(withoutBackendField("clientPackageName"))).toThrow(/clientPackageName/);
   expect(() => decode(withBackend({ clientPackageName: '"Not A Name"' }))).toThrow(/clientPackageName/);
+});
+
+test("a plan-mode manifest without jive.cicd decodes with jive.backend-convex.credential", () => {
+  const decoded = decodePlan(COMPLETE_PLAN_MANIFEST);
+  expect(decoded.jive.cicd).toEqual(Option.none());
+  expect(credentialSecretOf(decoded)).toEqual(Option.some("CONVEX_TEAM_ACCESS_TOKEN"));
+
+  const withDeployKey = decodePlan({
+    ...COMPLETE_PLAN_MANIFEST,
+    backend: { ...COMPLETE_PLAN_MANIFEST.backend, credential: '"CONVEX_DEPLOY_KEY"' },
+  });
+  expect(credentialSecretOf(withDeployKey)).toEqual(Option.some("CONVEX_DEPLOY_KEY"));
+});
+
+test("a plan-mode manifest without jive.cicd requires jive.backend-convex.credential", () => {
+  expect(() =>
+    decodePlan({
+      ...COMPLETE_PLAN_MANIFEST,
+      backend: Record.remove(COMPLETE_PLAN_MANIFEST.backend, "credential"),
+    }),
+  ).toThrow(/jive\.backend-convex\.credential must be "CONVEX_TEAM_ACCESS_TOKEN" or "CONVEX_DEPLOY_KEY"/);
+});
+
+test("a plan-mode manifest with CONVEX_DEPLOY_KEY rejects Preview environments and custom domains", () => {
+  expect(() =>
+    decodePlan({
+      ...COMPLETE_PLAN_MANIFEST,
+      backend: {
+        ...COMPLETE_PLAN_MANIFEST.backend,
+        credential: '"CONVEX_DEPLOY_KEY"',
+        environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview: EMPTY_ENVIRONMENT }),
+      },
+    }),
+  ).toThrow(/Preview deployments need CONVEX_TEAM_ACCESS_TOKEN/);
+
+  const domain = { domain: "api.example.com", destination: "convexCloud", canonical: true };
+  expect(() =>
+    decodePlan({
+      ...COMPLETE_PLAN_MANIFEST,
+      backend: {
+        ...COMPLETE_PLAN_MANIFEST.backend,
+        credential: '"CONVEX_DEPLOY_KEY"',
+        environments: JSON.stringify({ latest: { ...EMPTY_ENVIRONMENT, customDomains: [domain] } }),
+      },
+    }),
+  ).toThrow(/"latest" declares custom domains, which need CONVEX_TEAM_ACCESS_TOKEN/);
+});
+
+test("a transitional manifest with both jive.cicd and jive.backend-convex.credential rejects conflicting credentials", () => {
+  expect(() =>
+    decode({
+      ...COMPLETE_MANIFEST,
+      requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"],
+      backend: { ...COMPLETE_MANIFEST.backend, credential: '"CONVEX_DEPLOY_KEY"' },
+    }),
+  ).toThrow(/credential is "CONVEX_DEPLOY_KEY", but jive\.cicd\.requiredSecrets lists "CONVEX_TEAM_ACCESS_TOKEN"/);
 });

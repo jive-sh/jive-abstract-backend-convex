@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
-import { currentEnvironment } from "jive-abstract-library";
+import { BuildPlan, currentEnvironment } from "jive-abstract-library";
 import { PackageJsonSchema, type PackageJson } from "../src/internal/public/manifest";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -110,12 +110,13 @@ function writeManifest(version: string): void {
  * custom domains (a deploy key cannot reach the Management API that makes them).
  */
 function writeDeployKeyManifest(version: string): void {
-  const { cicd, "backend-convex": backend } = fixtureManifest.jive;
+  const { "backend-convex": backend } = fixtureManifest.jive;
   writeManifestWith(version, {
-    cicd: { ...cicd, deploy: { ...cicd.deploy, branches: { main: ["latest"] }, previews: false }, requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
+    cicd: Option.none(),
     "backend-convex": {
       ...backend,
       project,
+      credential: Option.some("CONVEX_DEPLOY_KEY"),
       environments: {
         latest: {
           environmentVariables: {
@@ -296,12 +297,16 @@ afterAll(async () => {
 }, HOOK_TIMEOUT_MS);
 
 test(
-  "get-config prints the validated jive block and nothing else on stdout",
+  "build-plan prints a valid BuildPlan and nothing else on stdout",
   async () => {
-    const { exitCode, stdout } = await hook("get-config");
+    const { exitCode, stdout } = await hook("build-plan", { JIVE_PIPELINE_CONTEXT: context({ type: "COMMIT" }) });
     expect(exitCode).toBe(0);
-    const PrintedConfig = Schema.fromJsonString(Schema.Struct({ "backend-convex": Schema.Struct({ project: Schema.String }) }));
-    expect(Schema.decodeUnknownSync(PrintedConfig)(stdout)["backend-convex"].project).toBe(project);
+    const plan = Schema.decodeUnknownSync(Schema.fromJsonString(BuildPlan), { onExcessProperty: "error" })(stdout);
+    expect(plan).toEqual({
+      tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
+      ordering: "parallel",
+      assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"] },
+    });
   },
   HOOK_TIMEOUT_MS,
 );

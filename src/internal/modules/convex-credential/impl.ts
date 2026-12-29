@@ -1,10 +1,10 @@
-import { Array as Arr, Effect, Option, Record, Redacted, Schema, SchemaIssue, pipe } from "effect";
+import { Effect, Option, Record, Redacted, Schema, SchemaIssue, pipe } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { currentEnvironment } from "jive-abstract-library";
 import { CONVEX_CLI_API_URL } from "../../common/constants";
 import { jobVariables, type JobVariables } from "../../common/job-variables";
-import { DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, listedCredentialSecrets, type ConvexCredentialSecret } from "../../public/manifest";
+import { BACKEND_CONVEX_KEY, DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, credentialSecretOf, type ConvexCredentialSecret } from "../../public/manifest";
 import { backendModules } from "../index";
 import { ConvexCredential, type DeployKeyDeployment, type IConvexCredential } from "./interface";
 
@@ -66,10 +66,13 @@ export class ConvexCredentialImpl
 {
   *current(): EffectGen<ConvexCredential, string> {
     const packageJson = yield* this.dependencies.Package.load();
-    const listed = listedCredentialSecrets(packageJson.jive.cicd);
-    const maybeSecret = Arr.head(listed);
-    if (Option.isNone(maybeSecret) || listed.length !== 1) {
-      return yield* Effect.fail(`jive.cicd.requiredSecrets must list exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}`);
+    const maybeSecret = credentialSecretOf(packageJson);
+    if (Option.isNone(maybeSecret)) {
+      return yield* Effect.fail(
+        Option.isSome(packageJson.jive.cicd)
+          ? `jive.cicd.requiredSecrets must list exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}`
+          : `jive.${BACKEND_CONVEX_KEY}.credential must be set to ${TEAM_ACCESS_TOKEN_SECRET} or ${DEPLOY_KEY_SECRET}`,
+      );
     }
     return yield* credentialFrom(maybeSecret.value, jobVariables(currentEnvironment()));
   }

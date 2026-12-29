@@ -17,6 +17,14 @@ export interface ManifestText {
 export const EMPTY_ENVIRONMENT = { environmentVariables: {}, customDomains: [] };
 
 const HOOKS = ["get-config", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"];
+const PLAN_HOOKS = ["build:plan", "build", "audit", "deploy:plan", "upload-artifacts", "deploy"];
+
+export interface PlanManifestText {
+  /** Top-level fields beside `jive`, each as its JSON text. */
+  readonly fields: Readonly<Record<string, string>>;
+  /** The fields of `jive["backend-convex"]`, each as its JSON text. */
+  readonly backend: Readonly<Record<string, string>>;
+}
 
 /** Deploys one environment, `latest`, with a team access token, and sets nothing optional. */
 export const COMPLETE_MANIFEST: ManifestText = {
@@ -47,6 +55,27 @@ const object = (fields: Readonly<Record<string, string>>) =>
     .map(([name, text]) => `${JSON.stringify(name)}:${text}`)
     .join(",")}}`;
 
+export const COMPLETE_PLAN_MANIFEST: PlanManifestText = {
+  fields: {
+    $schema: '"./package.schema.json"',
+    name: '"@example/server"',
+    version: '"0.1.0"',
+    license: '"MIT"',
+    scripts: JSON.stringify(Object.fromEntries(PLAN_HOOKS.map((hook) => [`jive:cicd:${hook}`, "x"]))),
+    dependencies: '{"convex":"^1.48.0"}',
+  },
+  backend: {
+    team: "551884",
+    project: '"example"',
+    region: '"aws-us-east-1"',
+    environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT }),
+    clientPackageName: '"@example/server-client"',
+    clientExports: "null",
+    afterDeploy: "null",
+    credential: '"CONVEX_TEAM_ACCESS_TOKEN"',
+  },
+};
+
 export function manifestText(manifest: ManifestText): string {
   const cicd = {
     deploy: { verb: "Deploy to", branches: manifest.branches, previews: manifest.previews, sequentially: true },
@@ -55,4 +84,8 @@ export function manifestText(manifest: ManifestText): string {
     requiredSecrets: manifest.requiredSecrets,
   };
   return object({ ...manifest.fields, jive: object({ cicd: JSON.stringify(cicd), "backend-convex": object(manifest.backend) }) });
+}
+
+export function planManifestText(manifest: PlanManifestText): string {
+  return object({ ...manifest.fields, jive: object({ "backend-convex": object(manifest.backend) }) });
 }

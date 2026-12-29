@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "jive:cicd:get-config": "jive-backend-convex cicd get-config",
+    "jive:cicd:build:plan": "jive-backend-convex cicd build-plan",
     "jive:cicd:build": "jive-backend-convex cicd build",
     "jive:cicd:audit": "jive-backend-convex cicd audit",
     "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
@@ -23,25 +23,13 @@
     "typescript": "^5.9.3"
   },
   "jive": {
-    "cicd": {
-      "deploy": {
-        "verb": "Deploy to",
-        "branches": {
-          "main": ["Staging"]
-        },
-        "previews": true,
-        "sequentially": true
-      },
-      "runsOnPullRequests": true,
-      "runsOn": "ubuntu-latest",
-      "requiredSecrets": ["CONVEX_TEAM_ACCESS_TOKEN"]
-    },
     "backend-convex": {
       "team": 551884,
       "project": "jive-abstract-backend-convex-e2e",
       "clientPackageName": "jive-abstract-backend-convex-fixture-client",
       "clientExports": { "file": "client-exports.ts" },
       "region": "aws-us-east-1",
+      "credential": "CONVEX_TEAM_ACCESS_TOKEN",
       "environments": {
         "Staging": {
           "environmentVariables": {
