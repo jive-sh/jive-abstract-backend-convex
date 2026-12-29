@@ -20,8 +20,8 @@ const ABSTRACT = "jive-abstract-backend-convex";
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "backend-convex-audit-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-/** This process's environment without a Convex credential: no test here may reach a deployment. */
-const environment = Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_"));
+/** This process's environment without Convex credentials or outer Jive CI variables: no test here may reach a deployment or inherit an outer JIVE_BUILD_TARGET. */
+const environment = Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_"));
 
 async function run(
   command: ReadonlyArray<string>,
