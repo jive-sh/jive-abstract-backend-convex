@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-backend-convex",
   "description": "A Jive abstract for Convex backends: its CI/CD hooks push a package's Convex functions to one deployment per environment and publish the matching client to npm.",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "type": "module",
   "peerDependencies": {
     "effect": "^4.0.0",
@@ -12,7 +12,7 @@
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.28.0",
+    "jive-abstract-library": "0.30.1",
     "typescript": "^5.9.3"
   },
   "devDependencies": {
