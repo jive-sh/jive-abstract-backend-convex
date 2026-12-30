@@ -305,7 +305,6 @@ test(
     expect(plan).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"] },
     });
   },
   HOOK_TIMEOUT_MS,

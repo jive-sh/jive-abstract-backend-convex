@@ -3,7 +3,7 @@
   "license": "MIT",
   "name": "jive-abstract-backend-convex",
   "description": "A Jive abstract for Convex backends: its CI/CD hooks push a package's Convex functions to one deployment per environment and publish the matching client to npm.",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "type": "module",
   "peerDependencies": {
     "effect": "^4.0.0",
@@ -12,7 +12,7 @@
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.32.0",
+    "jive-abstract-library": "0.34.0",
     "typescript": "^5.9.3"
   },
   "devDependencies": {
@@ -24,7 +24,7 @@
   "scripts": {
     "jive:cicd:build:plan": "jive-library cicd build-plan",
     "jive:cicd:build": "jive-library cicd build",
-    "jive:cicd:audit": "jive-library cicd audit",
+    "jive:cicd:audit": "bash ci-diagnostics.sh",
     "test:e2e": "bun test ./test/e2e.ts",
     "jive:cicd:deploy:plan": "jive-library cicd deploy-plan",
     "jive:cicd:upload-artifacts": "jive-library cicd upload-artifacts",

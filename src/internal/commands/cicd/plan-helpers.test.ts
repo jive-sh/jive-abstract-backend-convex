@@ -13,10 +13,10 @@ import {
 import { PackageJsonSchema } from "../../public/manifest";
 import {
   computeBuildPlan,
+  deploymentLink,
   deployOrderingFor,
   deployRunnerFor,
   deployVerbFor,
-  requiredSecretsForAssemble,
   requiredSecretsForDeployTask,
   selectDeployEnvironments,
 } from "./plan-helpers";
@@ -37,8 +37,22 @@ const decodePlan = (manifest: PlanManifestText) => Schema.decodeUnknownSync(Sche
 const encodeBuildPlanStrict = Schema.encodeUnknownSync(BuildPlan, { onExcessProperty: "error" });
 const encodeUnifiedDeployPlanStrict = Schema.encodeUnknownSync(UnifiedDeployPlan, { onExcessProperty: "error" });
 
+test("the plan links to the declared HTTP site without reading deployment credentials", () => {
+  const pkg = decodePlan({
+    ...COMPLETE_PLAN_MANIFEST,
+    backend: {
+      ...COMPLETE_PLAN_MANIFEST.backend,
+      credential: '"CONVEX_TEAM_ACCESS_TOKEN"',
+      environments: JSON.stringify({
+        latest: { ...EMPTY_ENVIRONMENT, customDomains: [{ domain: "api.example.com", destination: "convexSite", canonical: true }] },
+      }),
+    },
+  });
+  expect(deploymentLink(pkg, "latest")).toBe("https://api.example.com");
+});
+
 describe("computeBuildPlan", () => {
-  test("emits base build task with empty build secrets and deploy-gated assemble secrets for plan-mode manifests", () => {
+  test("keeps production credentials out of the base build", () => {
     const serverPkg = decodePlan({
       ...COMPLETE_PLAN_MANIFEST,
       backend: { ...COMPLETE_PLAN_MANIFEST.backend, credential: '"CONVEX_DEPLOY_KEY"' },
@@ -48,7 +62,6 @@ describe("computeBuildPlan", () => {
     expect(encodeBuildPlanStrict(mainCommit)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
     });
 
     const prWithoutPreview = computeBuildPlan({
@@ -58,7 +71,6 @@ describe("computeBuildPlan", () => {
     expect(encodeBuildPlanStrict(prWithoutPreview)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
 
     const featurePush = computeBuildPlan({
@@ -68,18 +80,16 @@ describe("computeBuildPlan", () => {
     expect(encodeBuildPlanStrict(featurePush)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
     });
 
     const localNoContext = computeBuildPlan({ packageJson: serverPkg, maybeContext: Option.none() });
     expect(encodeBuildPlanStrict(localNoContext)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
     });
   });
 
-  test("includes CONVEX_TEAM_ACCESS_TOKEN on assemble for PR runs when Preview is configured", () => {
+  test("leaves preview credentials to the deploy job", () => {
     const previewPkg = decodePlan({
       ...COMPLETE_PLAN_MANIFEST,
       backend: {
@@ -94,7 +104,6 @@ describe("computeBuildPlan", () => {
     expect(encodeBuildPlanStrict(prPlan)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"] },
     });
   });
 
@@ -120,7 +129,6 @@ describe("computeBuildPlan", () => {
     expect(encodeBuildPlanStrict(mainPlan)).toEqual({
       tasks: [{ id: "base", runsOn: "ubuntu-24.04", requiredSecrets: [] }],
       ordering: "parallel",
-      assemble: { runsOn: "ubuntu-24.04", requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN"] },
     });
   });
 });
@@ -156,8 +164,6 @@ describe("selectDeployEnvironments and deploy task metadata", () => {
     expect(deployOrderingFor(pkg)).toBe("sequential");
     expect(requiredSecretsForDeployTask(pkg, "Staging")).toEqual(["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN", "EXTRA_SECRET"]);
     expect(requiredSecretsForDeployTask(pkg, "Production")).toEqual(["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN"]);
-    expect(requiredSecretsForAssemble(pkg, Option.some(context("feature/x", { type: "COMMIT" })))).toEqual([]);
-    expect(requiredSecretsForAssemble(pkg, Option.some(context("main", { type: "COMMIT" })))).toEqual(["CONVEX_TEAM_ACCESS_TOKEN"]);
 
     const samplePlan = {
       tasks: [

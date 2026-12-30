@@ -87,18 +87,16 @@ export function selectDeployEnvironments(packageJson: PackageJson, context: Pipe
   return [];
 }
 
-/**
- * The secrets `assemble` needs to run unified `deploy-plan`: only the Convex credential, and only when this run
- * will actually plan at least one deployment (so non-deploying branches and non-preview PRs receive no secrets).
- */
-export function requiredSecretsForAssemble(packageJson: PackageJson, maybeContext: Option.Option<PipelineContext>): ReadonlyArray<string> {
-  const maybeCredential = credentialSecretOf(packageJson);
-  if (Option.isNone(maybeCredential)) return [];
-  const willPlanDeploy = Option.match(maybeContext, {
-    onNone: () => Object.keys(packageJson.jive[BACKEND_CONVEX_KEY].environments).length > 0,
-    onSome: (context) => selectDeployEnvironments(packageJson, context).length > 0,
+/** A GitHub environment link is display metadata. Resolving or creating a deployment belongs to the authenticated deploy job. */
+export function deploymentLink(packageJson: PackageJson, environment: string): string {
+  const backend = packageJson.jive[BACKEND_CONVEX_KEY];
+  const maybeSite = Option.flatMap(Record.get(backend.environments, environment), (config) =>
+    Arr.findFirst(config.customDomains, (domain) => domain.destination === "convexSite"),
+  );
+  return Option.match(maybeSite, {
+    onSome: ({ domain }) => `https://${domain}`,
+    onNone: () => `https://www.npmjs.com/package/${backend.clientPackageName}`,
   });
-  return willPlanDeploy ? [maybeCredential.value] : [];
 }
 
 /**
@@ -129,9 +127,5 @@ export function computeBuildPlan(input: { readonly packageJson: PackageJson; rea
   return {
     tasks: [{ id: BASE_BUILD_TARGET, runsOn, requiredSecrets: [] }],
     ordering: "parallel",
-    assemble: {
-      runsOn,
-      requiredSecrets: [...requiredSecretsForAssemble(packageJson, maybeContext)],
-    },
   };
 }
