@@ -131,10 +131,10 @@ validate the manifest as you type. Every field is required, so the schema lists 
 
 | Hook | Behavior |
 | --- | --- |
-| `build-plan` | Validates `package.json` and prints a `BuildPlan` with a `base` build task (requiring no secrets) and a post-matrix `assemble` config requesting the Convex credential only when the current run will plan a deploy. |
+| `build-plan` | Validates `package.json` and declares a `base` build task without secrets. |
 | `build` | Checks `convex.json` asks for static codegen, `convex` is a dependency and the `clientExports` module works on its own, then typechecks `convex/` with `tsc`. Accepts `JIVE_BUILD_TARGET=base` or unset and leaves `dist/` untouched. No push. |
 | `audit` | Type-checks the whole package, runs its tests, lints it, checks its formatting, and enforces the Convex query-scan rules ([what the audit needs](#what-the-audit-needs)). Accepts `JIVE_BUILD_TARGET=base` or unset. Reaches no deployment itself. |
-| `deploy-plan` | In unified plan mode (`JIVE_DEPLOY_ENVIRONMENT` unset): selects environments for `JIVE_PIPELINE_CONTEXT`, resolves each deployment's URL (first `convexSite` custom domain, else `.convex.site`), and prints a `UnifiedDeployPlan` with exact per-task `requiredSecrets` (or empty `tasks: []` on non-deploying branches/PRs without touching Convex). When `JIVE_DEPLOY_ENVIRONMENT` is set (transitional legacy fallback), prints `{"deploy":true,"url":…}` for that single environment. |
+| `deploy-plan` | Selects environments from the pipeline context without calling Convex. The GitHub environment links to the first declared `convexSite` domain or the client package on npm. Each task lists the secrets its deploy needs. The legacy single-environment hook still resolves the live URL when `JIVE_DEPLOY_ENVIRONMENT` is set. |
 | `upload-artifacts` | Nothing. |
 | `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry. |
 
@@ -222,7 +222,7 @@ allowed every action the hooks take ([role actions](https://docs.convex.dev/team
 | `deployment:env:write` | Setting the declared variables |
 | `deployment:functions:runInternalQueries`, `runInternalMutations`, `runInternalActions` | `afterDeploy`, when it names an internal function |
 
-Convex's docs name no action for reading the canonical URLs, which `deploy-plan` and the client publish need;
+Convex's docs name no action for reading the canonical URLs, which legacy single-environment planning and client publication need;
 this repo's end-to-end test mints a key with exactly the actions above and runs every hook with it, so a key with
 them is known to be enough.
 
@@ -315,9 +315,8 @@ or in part:
   Nothing yet stops a change that breaks those callers.
 - **Self-hosted Convex** (`CONVEX_SELF_HOSTED_URL`) is not an environment kind yet. The deployment and
   credential handling are behind one module each, so a self-hosted target can be added as another kind.
-- **Either credential is long-lived.** In plan mode, `build` and `audit` receive no secrets; `assemble` receives the
-  Convex credential only on runs that plan a deploy (and `deploy` receives the Convex credential, `NPM_TOKEN`, and any
-  declared `fromSecret` variables). A deploy key's reach is one deployment; a team token's, the team.
+- **Either credential is long-lived.** Only the deploy job receives the Convex credential, `NPM_TOKEN` and
+  any declared `fromSecret` variables. A deploy key reaches one deployment and a team token reaches the team.
 - **A deploy key's deployment is found through Convex's CLI endpoints**, which Convex does not document; a change
   there breaks deploy-key runs, with the reply quoted in the error.
 - With a deploy key, canonical URLs are only read, never set: the manifest allows no custom domains, and listing

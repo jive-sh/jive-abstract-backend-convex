@@ -1055,7 +1055,7 @@ describe("build-plan", () => {
   };
 
   test.concurrent(
-    "emits base build task and deploy-gated assemble secrets for a plan-mode manifest without jive.cicd",
+    "emits a base build without deployment credentials",
     () =>
       withHookRun(
         {
@@ -1071,7 +1071,6 @@ describe("build-plan", () => {
           expect(decodeBuildPlanStrict(run.stdout)).toEqual({
             tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
             ordering: "parallel",
-            assemble: { runsOn: "ubuntu-latest", requiredSecrets: ["CONVEX_DEPLOY_KEY"] },
           });
         },
       ),
@@ -1079,7 +1078,7 @@ describe("build-plan", () => {
   );
 
   test.concurrent(
-    "emits empty assemble requiredSecrets on a non-deploying branch or PR without Preview",
+    "emits a credential-free build on a non-deploying branch or PR without Preview",
     () =>
       withHookRun(
         {
@@ -1095,7 +1094,6 @@ describe("build-plan", () => {
           expect(decodeBuildPlanStrict(run.stdout)).toEqual({
             tasks: [{ id: "base", runsOn: "ubuntu-latest", requiredSecrets: [] }],
             ordering: "parallel",
-            assemble: { runsOn: "ubuntu-latest", requiredSecrets: [] },
           });
         },
       ),
@@ -1148,19 +1146,19 @@ describe("unified deploy-plan", () => {
           ...DEPLOY_KEY_DEPLOY,
           hook: "deploy-plan",
           environment: {
-            CONVEX_DEPLOY_KEY: DEPLOY_KEY,
             JIVE_PIPELINE_CONTEXT: contextOn("main", { type: "COMMIT" }),
           },
           files: planFilesOf(deployKeyPlanManifest),
         },
         (run) => {
           expect(run.exitCode).toBe(0);
+          expect(run.calls).toEqual([]);
           expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
             tasks: [
               {
                 name: "Deploy to latest",
                 environment: "latest",
-                url: "https://happy-otter-123.convex.site",
+                url: "https://www.npmjs.com/package/@example/server-client",
                 runsOn: "ubuntu-latest",
                 requiredSecrets: ["CONVEX_DEPLOY_KEY", "NPM_TOKEN", "WEBHOOK_SECRET"],
               },
@@ -1185,8 +1183,8 @@ describe("unified deploy-plan", () => {
           files: planFilesOf(deployKeyPlanManifest),
         },
         (run) => {
-          expect(run.calls).toEqual([]);
           expect(run.exitCode).toBe(0);
+          expect(run.calls).toEqual([]);
           expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
             tasks: [],
             ordering: "sequential",
@@ -1201,28 +1199,9 @@ describe("unified deploy-plan", () => {
     () =>
       withHookRun(
         {
-          ...withConvex(TEAM_TOKEN_DEPLOY, {
-            [LIST_DEPLOYMENTS]: {
-              status: 200,
-              body: JSON.stringify([
-                {
-                  name: "calm-newt-1",
-                  deploymentType: "preview",
-                  reference: "preview/pr-42",
-                  deploymentUrl: "https://calm-newt-1.convex.cloud",
-                  kind: "cloud",
-                  previewIdentifier: "pr-42",
-                },
-              ]),
-            },
-            "GET https://calm-newt-1.convex.cloud/api/v1/get_canonical_urls": ok({
-              convexCloudUrl: "https://calm-newt-1.convex.cloud",
-              convexSiteUrl: "https://calm-newt-1.convex.site",
-            }),
-          }),
+          ...TEAM_TOKEN_DEPLOY,
           hook: "deploy-plan",
           environment: {
-            CONVEX_TEAM_ACCESS_TOKEN: "team-token",
             JIVE_PIPELINE_CONTEXT: contextOn("feature/preview", { type: "PULL_REQUEST", id: "42", destinationBranch: "main" }),
           },
           files: planFilesOf({
@@ -1235,12 +1214,13 @@ describe("unified deploy-plan", () => {
         },
         (run) => {
           expect(run.exitCode).toBe(0);
+          expect(run.calls).toEqual([]);
           expect(decodeUnifiedDeployPlanStrict(run.stdout)).toEqual({
             tasks: [
               {
                 name: "Deploy to Preview",
                 environment: "Preview",
-                url: "https://calm-newt-1.convex.site",
+                url: "https://www.npmjs.com/package/@example/server-client",
                 runsOn: "ubuntu-latest",
                 requiredSecrets: ["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN"],
               },
