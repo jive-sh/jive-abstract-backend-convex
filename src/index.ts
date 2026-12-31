@@ -19,6 +19,7 @@ export {
   type GeneratedValue,
   type PackageJson,
   type RequestDestination,
+  type UsageLimits,
 } from "./internal/public/manifest";
 
 export {

@@ -19,8 +19,8 @@ interface Reply {
 /** The request to send, but for its credential. */
 function httpRequestFor(request: ConvexRequest): HttpClientRequest.HttpClientRequest {
   if (request.method === "GET") return HttpClientRequest.get(request.url);
-  const post = HttpClientRequest.post(request.url);
-  return Option.match(request.maybeBody, { onNone: () => post, onSome: (body) => HttpClientRequest.bodyJsonUnsafe(post, body) });
+  const withoutBody = request.method === "PATCH" ? HttpClientRequest.patch(request.url) : HttpClientRequest.post(request.url);
+  return Option.match(request.maybeBody, { onNone: () => withoutBody, onSome: (body) => HttpClientRequest.bodyJsonUnsafe(withoutBody, body) });
 }
 
 export class ConvexHttpImpl

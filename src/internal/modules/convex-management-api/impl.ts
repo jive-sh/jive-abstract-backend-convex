@@ -126,6 +126,32 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
     return { name: created.name, cloudUrl: created.deploymentUrl };
   }
 
+  *expirePreview(input: { readonly deployment: ConvexDeployment; readonly previewIdentifier: string; readonly minutes: number }): EffectGen<void, string> {
+    const { name } = input.deployment;
+    const target: DeploymentTarget = { _tag: "Preview", previewIdentifier: input.previewIdentifier };
+    const found = yield* this.dependencies.ConvexHttp.send(
+      {
+        method: "GET",
+        url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${name}`,
+        auth: "Bearer",
+        purpose: `check that ${name} is ${describeTarget(target)}`,
+      },
+      Deployment,
+    );
+    if (found.name !== name || !matchesTarget(found, target)) {
+      return yield* Effect.fail(
+        `Refusing to have Convex delete ${name}: it is not ${describeTarget(target)}, but ${found.name}, of type "${found.deploymentType}" with reference "${found.reference}"`,
+      );
+    }
+    yield* this.dependencies.ConvexHttp.sendWithoutReply({
+      method: "PATCH",
+      url: `${CONVEX_MANAGEMENT_API_URL}/deployments/${name}`,
+      auth: "Bearer",
+      maybeBody: Option.some({ expiresAt: Date.now() + input.minutes * 60_000 }),
+      purpose: `set when Convex deletes ${describeTarget(target)}`,
+    });
+  }
+
   *createDeployKey(input: { readonly deployment: ConvexDeployment; readonly name: string }): EffectGen<Redacted.Redacted<string>, string> {
     const expiresAt = Date.now() + DEPLOY_KEY_LIFETIME_MINUTES * 60_000;
     const { deployKey } = yield* this.dependencies.ConvexHttp.send(

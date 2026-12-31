@@ -1275,20 +1275,54 @@ describe("production on a deploy key and Preview on a team access token", () => 
 
   const PREVIEW = "calm-newt-1";
   const inPreview = (text: string) => text.replaceAll(LATEST.name, PREVIEW);
+  const PREVIEW_DEPLOYMENT = {
+    name: PREVIEW,
+    deploymentType: "preview",
+    reference: "preview/pr-42",
+    previewIdentifier: "pr-42",
+    deploymentUrl: `https://${PREVIEW}.convex.cloud`,
+    kind: "cloud",
+  };
+  const LIST_LIMITS = `GET https://${PREVIEW}.convex.cloud/api/v1/list_usage_limits`;
+  const CREATE_LIMIT = `POST https://${PREVIEW}.convex.cloud/api/v1/create_usage_limit`;
+  const UPDATE_LIMIT = `POST https://${PREVIEW}.convex.cloud/api/v1/update_usage_limit`;
+  const FIND_PREVIEW = `GET ${MANAGEMENT}/deployments/${PREVIEW}`;
+  const EXPIRE_PREVIEW = `PATCH ${MANAGEMENT}/deployments/${PREVIEW}`;
   /** Convex answering for the preview deployment alone: a call to production's deployment has no answer and fails the deploy. */
   const previewConvex: HookInput["convex"] = {
     ...Object.fromEntries(Object.entries(CONVEX).map(([request, reply]) => [inPreview(request), { ...reply, body: inPreview(reply.body) }])),
-    [LIST_DEPLOYMENTS]: ok([
-      LATEST,
-      {
-        name: PREVIEW,
-        deploymentType: "preview",
-        reference: "preview/pr-42",
-        previewIdentifier: "pr-42",
-        deploymentUrl: `https://${PREVIEW}.convex.cloud`,
-        kind: "cloud",
-      },
-    ]),
+    [LIST_DEPLOYMENTS]: ok([LATEST, PREVIEW_DEPLOYMENT]),
+    [LIST_LIMITS]: ok({ usageLimits: [] }),
+    [CREATE_LIMIT]: { status: 200, body: "" },
+    [FIND_PREVIEW]: ok(PREVIEW_DEPLOYMENT),
+    [EXPIRE_PREVIEW]: { status: 200, body: "" },
+  };
+
+  const limitOf = (metric: string, limit: number) => ({ metric, window: "month", limitType: "disable", limit, enabled: true });
+  const setting = (call: string, metric: string, limit: number) => `${call} (Convex team-token) ${JSON.stringify(limitOf(metric, limit))}`;
+  /** Convex being told when to delete the preview, after it says what the deployment is. */
+  const EXPIRY_CALLS = [`${FIND_PREVIEW} (Bearer team-token)`, `${EXPIRE_PREVIEW} (Bearer team-token) {"expiresAt":<time>}`];
+  /** What a Preview deploy does between finding its deployment and setting its variables. */
+  const LIMITING_CALLS = [
+    `${LIST_LIMITS} (Convex team-token)`,
+    setting(CREATE_LIMIT, "functionCalls", 50_000),
+    setting(CREATE_LIMIT, "databaseIoGb", 1),
+    setting(CREATE_LIMIT, "dataEgressGb", 1),
+    ...EXPIRY_CALLS,
+  ];
+  const asPreview = (calls: ReadonlyArray<string>) =>
+    calls.map((call) =>
+      inPreview(call)
+        .replace("server-client@0.1.0", "server-client@0.1.0-preview-a1b2c3d4")
+        .replace('\\"latest\\"', '\\"Preview\\"')
+        .replace('"latest"', '"preview-a1b2c3d4"'),
+    );
+  const BEFORE_LIMITING = asPreview(TEAM_TOKEN_CALLS.slice(0, 3));
+  const previewDeploy: HookInput = {
+    ...TEAM_TOKEN_DEPLOY,
+    files,
+    convex: previewConvex,
+    environment: { ...PREVIEW_JOB, CONVEX_TEAM_ACCESS_TOKEN: "team-token" },
   };
 
   test.concurrent(
@@ -1302,23 +1336,156 @@ describe("production on a deploy key and Preview on a team access token", () => 
   );
 
   test.concurrent(
-    "deploys a pull request to its own deployment, never touching production's",
+    "deploys a pull request to its own deployment, limited before anything else changes, never touching production's",
     () =>
-      withHookRun({ ...TEAM_TOKEN_DEPLOY, files, convex: previewConvex, environment: { ...PREVIEW_JOB, CONVEX_TEAM_ACCESS_TOKEN: "team-token" } }, (run) => {
-        expect(run.calls).toEqual(
-          TEAM_TOKEN_CALLS.map((call) =>
-            inPreview(call)
-              .replace("server-client@0.1.0", "server-client@0.1.0-preview-a1b2c3d4")
-              .replace('\\"latest\\"', '\\"Preview\\"')
-              .replace('"latest"', '"preview-a1b2c3d4"'),
-          ),
-        );
+      withHookRun(previewDeploy, (run) => {
+        expect(run.calls).toEqual([...BEFORE_LIMITING, ...LIMITING_CALLS, ...asPreview(TEAM_TOKEN_CALLS.slice(3))]);
         expect(run.calls.join("\n")).not.toContain(LATEST.name);
-        expect(run.stderr).toContain(`Using preview deployment "pr-42": ${PREVIEW}\n`);
+        expect(run.stderr).toContain(
+          [
+            `Using preview deployment "pr-42": ${PREVIEW}`,
+            `Usage limits on ${PREVIEW}:`,
+            "  functionCalls: 50000 a month, set",
+            "  databaseIoGb: 1 a month, set",
+            "  dataEgressGb: 1 a month, set",
+            `Convex deletes ${PREVIEW} in 3 days unless it is deployed again`,
+            `Environment variables on ${PREVIEW}:`,
+            "",
+          ].join("\n"),
+        );
+        expect(run.stderr).not.toContain("team-token");
         expect(run.exitCode).toBe(0);
       }),
     TIMEOUT_MS,
   );
+
+  test.concurrent(
+    "sets no limit and no expiry on a named environment's deployment, whatever previews the project has",
+    () =>
+      withHookRun(withConvex(TEAM_TOKEN_DEPLOY, { [LIST_DEPLOYMENTS]: ok([PREVIEW_DEPLOYMENT, LATEST]) }), (run) => {
+        expect(run.calls).toEqual(TEAM_TOKEN_CALLS);
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  const holding = (usageLimits: ReadonlyArray<object>): HookInput => withConvex(previewDeploy, { [LIST_LIMITS]: ok({ usageLimits }) });
+  const limitCalls = (calls: ReadonlyArray<string>) => calls.filter((call) => call.startsWith(CREATE_LIMIT) || call.startsWith(UPDATE_LIMIT));
+
+  test.concurrent(
+    "sets no limit the preview already has, and still extends its expiry",
+    () =>
+      withHookRun(
+        holding([
+          { id: "a", ...limitOf("functionCalls", 50_000) },
+          { id: "b", ...limitOf("databaseIoGb", 1) },
+          { id: "c", ...limitOf("dataEgressGb", 1) },
+        ]),
+        (run) => {
+          expect(limitCalls(run.calls)).toEqual([]);
+          expect(run.calls.slice(4, 6)).toEqual(EXPIRY_CALLS);
+          expect(run.exitCode).toBe(0);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "restores a limit that was raised or switched off, and leaves limits of another kind alone",
+    () =>
+      withHookRun(
+        withConvex(
+          holding([
+            { id: "raised", ...limitOf("functionCalls", 900_000) },
+            { id: "off", ...limitOf("databaseIoGb", 1), enabled: false },
+            { id: "daily", ...limitOf("dataEgressGb", 1), window: "day" },
+            { id: "warning", ...limitOf("dataEgressGb", 1), limitType: "warning" },
+            { id: "unknown", ...limitOf("aMetricConvexAddedSince", 3) },
+          ]),
+          { [`${UPDATE_LIMIT}/raised`]: { status: 200, body: "" }, [`${UPDATE_LIMIT}/off`]: { status: 200, body: "" } },
+        ),
+        (run) => {
+          expect(limitCalls(run.calls)).toEqual([
+            setting(`${UPDATE_LIMIT}/raised`, "functionCalls", 50_000),
+            setting(`${UPDATE_LIMIT}/off`, "databaseIoGb", 1),
+            setting(CREATE_LIMIT, "dataEgressGb", 1),
+          ]);
+          expect(run.exitCode).toBe(0);
+        },
+      ),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "sets the limits the manifest gives Preview instead of the defaults",
+    () => {
+      const Preview = { ...GREETING_SET, credential: "CONVEX_TEAM_ACCESS_TOKEN", usageLimits: { functionCalls: 400_000, databaseIoGb: 2, dataEgressGb: 3 } };
+      const backend = { ...separateCredentials.backend, environments: JSON.stringify({ latest: GREETING_SET, Preview }) };
+      return withHookRun({ ...previewDeploy, files: planFilesOf({ ...separateCredentials, backend }) }, (run) => {
+        expect(limitCalls(run.calls)).toEqual([
+          setting(CREATE_LIMIT, "functionCalls", 400_000),
+          setting(CREATE_LIMIT, "databaseIoGb", 2),
+          setting(CREATE_LIMIT, "dataEgressGb", 3),
+        ]);
+        expect(run.exitCode).toBe(0);
+      });
+    },
+    TIMEOUT_MS,
+  );
+
+  const STOPPING = "Stopping: a preview without its usage limits can use up what production needs.";
+  const unlimited: ReadonlyArray<{
+    readonly name: string;
+    readonly answers: HookInput["convex"];
+    readonly calls: ReadonlyArray<string>;
+    readonly problem: string;
+  }> = [
+    {
+      name: "its limits cannot be read, and has Convex delete the preview within the hour",
+      answers: { [LIST_LIMITS]: refused },
+      calls: [...LIMITING_CALLS.slice(0, 1), ...EXPIRY_CALLS],
+      problem: `Could not list the usage limits of ${PREVIEW}: ${REFUSED}\n${STOPPING} Convex deletes ${PREVIEW} in 35 minutes unless a deploy sets them before then.`,
+    },
+    {
+      name: "a limit cannot be set, and has Convex delete the preview within the hour",
+      answers: { [CREATE_LIMIT]: refused },
+      calls: [...LIMITING_CALLS.slice(0, 2), ...EXPIRY_CALLS],
+      problem: `Could not limit the functionCalls of ${PREVIEW} to 50000 a month: ${REFUSED}\n${STOPPING} Convex deletes ${PREVIEW} in 35 minutes unless a deploy sets them before then.`,
+    },
+    {
+      name: "neither its limits nor its expiry can be set, and says that it may still be running",
+      answers: { [CREATE_LIMIT]: refused, [EXPIRE_PREVIEW]: refused },
+      calls: [...LIMITING_CALLS.slice(0, 2), ...EXPIRY_CALLS],
+      problem:
+        `Could not limit the functionCalls of ${PREVIEW} to 50000 a month: ${REFUSED}\n${STOPPING} ${PREVIEW} may still be running without them, so delete it in the Convex dashboard. ` +
+        `Its expiry could not be shortened: Could not set when Convex deletes preview deployment "pr-42": ${REFUSED}`,
+    },
+    {
+      name: "its expiry cannot be set",
+      answers: { [EXPIRE_PREVIEW]: refused },
+      calls: LIMITING_CALLS,
+      problem: `Could not set when Convex deletes preview deployment "pr-42": ${REFUSED}`,
+    },
+    {
+      name: "Convex says its deployment is a production one, which gets no expiry",
+      answers: { [FIND_PREVIEW]: ok({ ...PREVIEW_DEPLOYMENT, deploymentType: "prod", reference: "latest" }) },
+      calls: LIMITING_CALLS.slice(0, -1),
+      problem: `Refusing to have Convex delete ${PREVIEW}: it is not preview deployment "pr-42", but ${PREVIEW}, of type "prod" with reference "latest"`,
+    },
+  ];
+  for (const { name, answers, calls, problem } of unlimited) {
+    test.concurrent(
+      `stops a Preview deploy before it pushes any code when ${name}`,
+      () =>
+        withHookRun(withConvex(previewDeploy, answers), (run) => {
+          expect(run.calls).toEqual([...BEFORE_LIMITING, ...calls]);
+          expect(run.stderr).toEndWith(`✗ ${problem}\n`);
+          expect(run.stderr).not.toContain("team-token");
+          expect(run.exitCode).toBe(1);
+        }),
+      TIMEOUT_MS,
+    );
+  }
 
   const BRANCH_TAG = previewBranchTag("main");
   const TAGGED = `PUT https://registry.npmjs.org/-/package/@example%2fserver-client/dist-tags/${BRANCH_TAG}`;

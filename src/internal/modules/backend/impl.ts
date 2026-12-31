@@ -1,9 +1,11 @@
-import { Array as Arr, Effect, Option, Record, Redacted, pipe } from "effect";
+import { Array as Arr, Effect, Option, Record, Redacted, Result, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
 import { PREVIEW_ENVIRONMENT, currentEnvironment, isEnvironment, type PipelineContext } from "jive-abstract-library";
+import { PREVIEW_LIFETIME_MINUTES, UNLIMITED_PREVIEW_LIFETIME_MINUTES } from "../../common/constants";
 import { jobVariables } from "../../common/job-variables";
 import {
   BACKEND_CONVEX_KEY,
+  DEFAULT_PREVIEW_USAGE_LIMITS,
   DEPLOY_KEY_SECRET,
   TEAM_ACCESS_TOKEN_SECRET,
   type CustomDomain,
@@ -49,6 +51,8 @@ export class BackendImpl
     const clientPlan = yield* clientPackage.plan({ packageJson, environment, context });
     const credential = yield* this.dependencies.ConvexCredential.current();
     const { deployment, config } = yield* this.resolveDeployment({ packageJson, environment, context });
+    const target = deploymentTargetFor(environment, context);
+    if (target._tag === "Preview") yield* this.limitPreview({ deployment, previewIdentifier: target.previewIdentifier, config });
 
     yield* Effect.log(`Environment variables on ${deployment.name}:`);
     yield* this.dependencies.EnvironmentVariables.apply({ deployment, declared: config.environmentVariables, secrets: jobVariables(currentEnvironment()) });
@@ -133,6 +137,37 @@ export class BackendImpl
       `${environment} deploys to ${named.deployment.name} (${describeTarget(target)} of project "${named.projectSlug}"), the deployment ${DEPLOY_KEY_SECRET} names`,
     );
     return named.deployment;
+  }
+
+  /**
+   * Keeps a preview from using up the allowance it shares with production: monthly limits at which Convex turns it off,
+   * and an expiry at which Convex deletes it unless it is deployed again. Either one failing stops the deploy before any
+   * code is pushed. The code of an earlier deploy may still be running then, so a preview whose limits could not be set
+   * is left only as long as Convex's shortest expiry allows.
+   */
+  private *limitPreview(input: {
+    readonly deployment: ConvexDeployment;
+    readonly previewIdentifier: string;
+    readonly config: EnvironmentConfig;
+  }): EffectGen<void, string> {
+    const { deployment, previewIdentifier, config } = input;
+    const deploymentApi = this.dependencies.ConvexDeploymentApi;
+    const management = this.dependencies.ConvexManagementApi;
+    const limits = Option.getOrElse(config.usageLimits, () => DEFAULT_PREVIEW_USAGE_LIMITS);
+
+    yield* Effect.log(`Usage limits on ${deployment.name}:`);
+    const limited = yield* Effect.result(effunct(deploymentApi.ensureMonthlyUsageLimits.bind(deploymentApi))(deployment, limits));
+    if (Result.isFailure(limited)) {
+      const minutes = UNLIMITED_PREVIEW_LIFETIME_MINUTES;
+      const expired = yield* Effect.result(effunct(management.expirePreview.bind(management))({ deployment, previewIdentifier, minutes }));
+      const outcome = Result.isSuccess(expired)
+        ? `Convex deletes ${deployment.name} in ${minutes} minutes unless a deploy sets them before then.`
+        : `${deployment.name} may still be running without them, so delete it in the Convex dashboard. Its expiry could not be shortened: ${expired.failure}`;
+      return yield* Effect.fail(`${limited.failure}\nStopping: a preview without its usage limits can use up what production needs. ${outcome}`);
+    }
+
+    yield* management.expirePreview({ deployment, previewIdentifier, minutes: PREVIEW_LIFETIME_MINUTES });
+    yield* Effect.log(`Convex deletes ${deployment.name} in ${PREVIEW_LIFETIME_MINUTES / (24 * 60)} days unless it is deployed again`);
   }
 
   /**

@@ -3,7 +3,7 @@ import { PREVIEW_ENVIRONMENT, branchPreviewIdentifier, isEnvironment, type Pipel
 /**
  * Which Convex deployment one environment of one pipeline run lands on. A named environment is one
  * production-type deployment, referenced by its name in lowercase; Preview is one preview deployment per
- * pull request, or per branch for a manual run, which Convex deletes after its retention period.
+ * pull request, or per branch for a manual run, which Convex deletes at the expiry its last deploy set.
  */
 export type DeploymentTarget = { readonly _tag: "Production"; readonly reference: string } | { readonly _tag: "Preview"; readonly previewIdentifier: string };
 

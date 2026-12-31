@@ -128,6 +128,23 @@ const CustomDomain = Schema.Struct({
 });
 export type CustomDomain = typeof CustomDomain.Type;
 
+/** A limit as Convex takes one: a whole number of its metric's unit, at least 1 (https://docs.convex.dev/deployment-api/create-usage-limit). */
+const UsageLimit = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+/** What one deployment may use in a calendar month, by Convex's own names for what it measures. */
+const UsageLimits = Schema.Struct({
+  functionCalls: UsageLimit.annotate({
+    description:
+      "Function calls a month. Convex takes no database limit under 1 GB, so this is what keeps a preview's database use small: 50000 calls that each read or write 2 KB use 100 MB.",
+  }),
+  databaseIoGb: UsageLimit.annotate({ description: "GB read from and written to the database a month, a whole number: 1 is the least Convex takes." }),
+  dataEgressGb: UsageLimit.annotate({ description: "GB of data egress a month, a whole number: 1 is the least Convex takes." }),
+});
+export type UsageLimits = typeof UsageLimits.Type;
+
+/** The limits of a preview deployment whose package names none. */
+export const DEFAULT_PREVIEW_USAGE_LIMITS: UsageLimits = { functionCalls: 50_000, databaseIoGb: 1, dataEgressGb: 1 };
+
 const EnvironmentConfig = Schema.Struct({
   environmentVariables: Schema.Record(EnvironmentVariableName, EnvironmentVariable).annotate({
     description: "Variables this package owns on the environment's deployment. Variables set elsewhere are left alone and listed by name in the deploy log.",
@@ -140,6 +157,11 @@ const EnvironmentConfig = Schema.Struct({
     ConvexCredentialSecretSchema.annotate({
       description:
         'Convex credential secret name for this environment alone, when it differs from the `credential` of the package. No other deploy job lists it. "CONVEX_TEAM_ACCESS_TOKEN" on Preview gives pull requests preview deployments while production keeps CONVEX_DEPLOY_KEY.',
+    }),
+  ),
+  usageLimits: Schema.OptionFromOptionalKey(
+    UsageLimits.annotate({
+      description: `Only for Preview: what each preview deployment may use in a calendar month (UTC) before Convex turns that deployment off until the next one. Every deploy sets it before pushing code. Without it, a preview gets ${DEFAULT_PREVIEW_USAGE_LIMITS.functionCalls} function calls, ${DEFAULT_PREVIEW_USAGE_LIMITS.databaseIoGb} GB of database use and ${DEFAULT_PREVIEW_USAGE_LIMITS.dataEgressGb} GB of egress.`,
     }),
   ),
 });
@@ -222,6 +244,7 @@ function environmentShapeProblems(backend: BackendConvexConfig): ReadonlyArray<s
       if (config.customDomains.length > 0) problems.push(`"${name}" cannot have custom domains: there is one preview deployment per pull request`);
     } else {
       problems.push(...Option.toArray(deploymentReferenceProblem(name)));
+      if (Option.isSome(config.usageLimits)) problems.push(`"${name}" cannot have usageLimits: only a Preview may be turned off for reaching one`);
     }
 
     for (const destination of ["convexCloud", "convexSite"] as const) {

@@ -20,7 +20,7 @@ The abstract itself is an ordinary library: it builds and publishes through
 - **Deployment**: a Convex backend instance in a project. Every named environment gets its own production-type
   deployment whose [reference](https://docs.convex.dev/production/multiple-deployments) is the environment name
   in lowercase. `Preview` gets a [preview deployment](https://docs.convex.dev/production/multiple-deployments#preview)
-  per pull request (`pr-<number>`), which Convex deletes after its retention period.
+  per pull request (`pr-<number>`), [limited in what it can use and deleted 3 days after its last deploy](#what-a-preview-can-use).
 - **Credential**: what every hook authenticates to Convex with. A package sets `jive["backend-convex"].credential` to
   one of two secret names (or, during legacy `jive.cicd` transition, lists exactly one in `jive.cicd.requiredSecrets`),
   and that one is used, except by an environment that [names its own](#previews-beside-a-production-deploy-key):
@@ -119,6 +119,7 @@ you type. Every field is required, so the schema lists everything configurable.
 | `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; unified `deploy-plan` automatically includes each declared `fromSecret` in that environment's `requiredSecrets` (under legacy `jive.cicd`, `jive.cicd.requiredSecrets` must list it), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
 | `environments.*.customDomains` | `domain`, `destination` (`convexCloud` for the client API, `convexSite` for HTTP actions, see [custom domains](https://docs.convex.dev/production/custom-domains)) and `canonical`. Must be empty for `Preview`. |
 | `environments.*.credential` | Optional. The credential this environment deploys with instead of the package's ([below](#previews-beside-a-production-deploy-key)). Not allowed beside legacy `jive.cicd`. |
+| `environments.*.usageLimits` | Optional, and only for `Preview`: what each preview may use in a month before Convex turns it off ([below](#what-a-preview-can-use)). |
 | `afterDeploy` | A function run after every push with `{ "sourceCommitSha", "environment" }`, or `null`. It may be internal. |
 
 `generateOnce` types:
@@ -138,7 +139,7 @@ you type. Every field is required, so the schema lists everything configurable.
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand`: validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, type-checks the whole package, runs affected tests, lints it, checks its formatting, and enforces the Convex query-scan rules on affected TypeScript files (or all files with `--all`, `JIVE_AUDIT_FULL=1`, or when no comparison baseline exists; [what the audit needs](#what-the-audit-needs)). Accepts `JIVE_BUILD_TARGET=base` or unset. Reaches no deployment itself. |
 | `deploy-plan` | Selects environments from the pipeline context without calling Convex. The GitHub environment links to the first declared `convexSite` domain or the client package on npm. Each task lists the secrets its deploy needs. The legacy single-environment hook still resolves the live URL when `JIVE_DEPLOY_ENVIRONMENT` is set. |
 | `upload-artifacts` | Nothing. |
-| `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry; for `Preview`, [tags the client with the branch](#the-published-client). |
+| `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; for `Preview`, [sets its usage limits and expiry](#what-a-preview-can-use); applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry; for `Preview`, [tags the client with the branch](#the-published-client). |
 
 `get-config` remains available as a transitional fallback for unmigrated packages that still keep `jive.cicd` and `jive:cicd:get-config`.
 
@@ -220,6 +221,46 @@ included. The hooks use it only on the pull request's own deployment, but nothin
 a repository's secrets to any branch pushed to that repository, so whoever can push one can read the token as soon as the
 repository stores it, with or without previews. GitHub gives no secret to a pull request from a fork ([secrets in forks](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories)),
 whose `Preview` job therefore fails for the missing secret.
+
+### What a preview can use
+
+A preview draws on the same Convex allowance of the team as production, so one that runs away or is forgotten could stop
+production. Each `Preview` deploy therefore does two things to that pull request's deployment, before it pushes any code:
+
+- **It sets three monthly [usage limits](https://docs.convex.dev/production/usage-limits).** Convex turns a deployment that
+  exceeds one off until the next calendar month (UTC), and its functions answer with an error that says so.
+- **It has Convex delete the deployment 3 days from then**, so every deploy starts the 3 days again.
+
+| Limit | Default | Why |
+| --- | --- | --- |
+| `functionCalls` | 50,000 | About 100 MB of database use at 2 KB a call, which is what [the Professional plan](https://docs.convex.dev/production/state/limits) includes per call (50 GB for 25 million). |
+| `databaseIoGb` | 1 | The least Convex takes. |
+| `dataEgressGb` | 1 | The least Convex takes. |
+
+A package changes them in its `Preview` environment, naming all three:
+
+```jsonc
+"Preview": {
+  "environmentVariables": {},
+  "customDomains": [],
+  "usageLimits": { "functionCalls": 200000, "databaseIoGb": 1, "dataEgressGb": 1 }
+}
+```
+
+- **1 GB is a whole month of the Free and Starter plans' database use**, and Convex takes [whole numbers from
+  1](https://docs.convex.dev/deployment-api/create-usage-limit) only. So the limit on function calls is what keeps a preview small. A
+  preview whose calls use more than 20 KB each on average reaches 1 GB before it reaches 50,000 calls. The limits are also each
+  preview's own: several previews together can use several times as much.
+- **A limit changed by hand is set back** by the next deploy. Limits by the day, warnings and limits on other metrics are left alone.
+- **When a limit can't be set, the deploy fails before it pushes.** An earlier deploy's code may still be running, so the hook also
+  moves the deployment's expiry to 35 minutes from then (Convex takes no less than 30). A deploy that sets the limits before that
+  gives it 3 days again. If the expiry can't be moved either, the error asks you to delete the deployment in the Convex dashboard.
+- **When the expiry can't be set, the deploy fails** before it pushes, too. The deployment then keeps the expiry it had: Convex gives a
+  new preview [5 or 14 days, by plan](https://docs.convex.dev/production/multiple-deployments#preview).
+- **No other deployment gets a limit or an expiry.** Convex would delete production too if production had an expiry. So the hook first
+  asks Convex what the deployment is, and goes on only if its type is `preview` and its identifier is this pull request's.
+
+Closing a pull request does not delete its preview yet: the shared pipeline has no step for it, so the expiry does.
 
 ### Deploying with a production deploy key
 
@@ -360,6 +401,8 @@ or in part:
 
 - **Old clients against new functions.** A deploy replaces the functions an already-installed client calls.
   Nothing yet stops a change that breaks those callers.
+- **A preview can still use up a small plan's database allowance**, since 1 GB a month is [the least Convex can limit it
+  to](#what-a-preview-can-use).
 - **Self-hosted Convex** (`CONVEX_SELF_HOSTED_URL`) is not an environment kind yet. The deployment and
   credential handling are behind one module each, so a self-hosted target can be added as another kind.
 - **Either credential is long-lived.** Only the deploy job receives the Convex credential, `NPM_TOKEN` and

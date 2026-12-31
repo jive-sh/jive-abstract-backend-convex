@@ -28,6 +28,12 @@ export interface IConvexManagementApi {
   /** The project's deployment for a target, created in `region` when absent. */
   ensureDeployment(input: { readonly project: ConvexProject; readonly target: DeploymentTarget; readonly region: string }): EffectGen<ConvexDeployment, string>;
   /**
+   * Has Convex delete a preview deployment `minutes` from now, instead of when it was to before. Convex deletes any
+   * deployment that has an expiry, production included, so this first asks what `deployment` is and fails, changing
+   * nothing, unless it is the preview deployment with this identifier.
+   */
+  expirePreview(input: { readonly deployment: ConvexDeployment; readonly previewIdentifier: string; readonly minutes: number }): EffectGen<void, string>;
+  /**
    * A deploy key for one deployment that can push code and run functions, expiring on its own after
    * `DEPLOY_KEY_LIFETIME_MINUTES` in case `deleteDeployKey` never runs.
    */

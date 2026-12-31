@@ -132,6 +132,7 @@ function writeDeployKeyManifest(version: string): void {
           },
           customDomains: [],
           credential: Option.none(),
+          usageLimits: Option.none(),
         },
       },
     },
@@ -216,6 +217,7 @@ const Deployment = Schema.Struct({
   reference: Schema.String,
   previewIdentifier: Schema.OptionFromOptionalNullOr(Schema.String),
   deploymentUrl: Schema.String,
+  expiresAt: Schema.OptionFromOptionalNullOr(Schema.Number),
 });
 type Deployment = typeof Deployment.Type;
 
@@ -232,6 +234,15 @@ async function environmentVariables(deployment: Deployment): Promise<Readonly<Re
   const response = await fetch(`${deployment.deploymentUrl}/api/v1/list_environment_variables`, { headers: { Authorization: `Convex ${token}` } });
   const VariablesReply = Schema.fromJsonString(Schema.Struct({ environmentVariables: Schema.Record(Schema.String, Schema.String) }));
   return Schema.decodeUnknownSync(VariablesReply)(await response.text()).environmentVariables;
+}
+
+/** The limits at which Convex turns the deployment off for the rest of the month, by metric. */
+async function monthlyLimits(deployment: Deployment): Promise<Readonly<Record<string, number>>> {
+  const response = await fetch(`${deployment.deploymentUrl}/api/v1/list_usage_limits`, { headers: { Authorization: `Convex ${token}` } });
+  const UsageLimit = Schema.Struct({ metric: Schema.String, window: Schema.String, limitType: Schema.String, limit: Schema.Number, enabled: Schema.Boolean });
+  const { usageLimits } = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.Struct({ usageLimits: Schema.Array(UsageLimit) })))(await response.text());
+  const enforced = usageLimits.filter(({ window, limitType, enabled }) => window === "month" && limitType === "disable" && enabled);
+  return Object.fromEntries(enforced.map(({ metric, limit }) => [metric, limit]));
 }
 
 /** The value of a variable the deployment holds; fails when it holds none by that name. */
@@ -410,6 +421,10 @@ test(
 
     const preview = await deploymentWhere(({ previewIdentifier }) => Option.contains(previewIdentifier, "pr-7"));
     expect(preview.deploymentType).toBe("preview");
+    expect(await monthlyLimits(preview)).toEqual({ functionCalls: 50_000, databaseIoGb: 1, dataEgressGb: 1 });
+    const daysLeft = (Option.getOrThrow(preview.expiresAt) - Date.now()) / (24 * 60 * 60 * 1000);
+    expect(daysLeft).toBeGreaterThan(2.9);
+    expect(daysLeft).toBeLessThanOrEqual(3);
     expect((await latestDeploy(preview.deploymentUrl)).greeting).toBe("hello from Preview");
     const tag = `preview-${sha.slice(0, 8)}`;
     expect(publishedUnderTag(fixtureClientName, tag)).toEqual(Option.some(`0.0.2-${tag}`));

@@ -9,7 +9,7 @@ import {
   type ManifestText,
   type PlanManifestText,
 } from "./manifest-text.test";
-import { PackageJsonSchema, credentialSecretOf } from "./manifest";
+import { PackageJsonSchema, credentialSecretOf, type PackageJson } from "./manifest";
 
 const decode = (manifest: ManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(manifestText(manifest));
 const decodePlan = (manifest: PlanManifestText) => Schema.decodeUnknownSync(Schema.fromJsonString(PackageJsonSchema))(planManifestText(manifest));
@@ -192,6 +192,33 @@ test("an environment's own credential is refused beside jive.cicd, which gives e
   const Preview = { ...EMPTY_ENVIRONMENT, credential: "CONVEX_TEAM_ACCESS_TOKEN" };
   expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Preview }), previews: true })).toThrow(
     /"Preview" has a credential of its own, which needs jive\.cicd removed/,
+  );
+});
+
+const USAGE_LIMITS = { functionCalls: 400_000, databaseIoGb: 2, dataEgressGb: 3 };
+const previewLimitedTo = (usageLimits: object) =>
+  decodePlan(planWith("CONVEX_TEAM_ACCESS_TOKEN", { latest: EMPTY_ENVIRONMENT, Preview: { ...EMPTY_ENVIRONMENT, usageLimits } }));
+
+test("Preview can name its usage limits, all three together, and a manifest that names none stays valid", () => {
+  const usageLimitsOf = (packageJson: PackageJson) => Option.map(Record.get(packageJson.jive["backend-convex"].environments, "Preview"), (e) => e.usageLimits);
+  expect(usageLimitsOf(previewLimitedTo(USAGE_LIMITS))).toEqual(Option.some(Option.some(USAGE_LIMITS)));
+  expect(usageLimitsOf(decodePlan(planWith("CONVEX_TEAM_ACCESS_TOKEN", { Preview: EMPTY_ENVIRONMENT })))).toEqual(Option.some(Option.none()));
+  expect(() => previewLimitedTo(Record.remove(USAGE_LIMITS, "databaseIoGb"))).toThrow(/databaseIoGb/);
+});
+
+test("a usage limit is a whole number of at least 1, since Convex takes no other", () => {
+  for (const limit of [0.1, 1.5, 0, -1]) expect(() => previewLimitedTo({ ...USAGE_LIMITS, databaseIoGb: limit })).toThrow(/databaseIoGb/);
+});
+
+test("no environment but Preview can have usage limits, since reaching one turns its deployment off", () => {
+  expect(() => decodePlan(planWith("CONVEX_TEAM_ACCESS_TOKEN", { latest: { ...EMPTY_ENVIRONMENT, usageLimits: USAGE_LIMITS } }))).toThrow(
+    /"latest" cannot have usageLimits/,
+  );
+});
+
+test("the generated JSON Schema says what a preview gets without usage limits", () => {
+  expect(JSON.stringify(Schema.toJsonSchemaDocument(PackageJsonSchema))).toContain(
+    "Without it, a preview gets 50000 function calls, 1 GB of database use and 1 GB of egress.",
   );
 });
 

@@ -8,6 +8,10 @@ export const CONVEX_GENERATED_DIR = "convex/_generated";
 export const CONVEX_CONFIG_FILE = "convex.json";
 /** Convex refuses an expiry less than 30 minutes away; the margin covers clock skew. */
 export const DEPLOY_KEY_LIFETIME_MINUTES = 35;
+/** How long Convex keeps a preview after its last deploy. Convex refuses more than the team's plan keeps previews, 5 days at the least. */
+export const PREVIEW_LIFETIME_MINUTES = 3 * 24 * 60;
+/** How long a preview lasts whose usage limits could not be set. Convex refuses an expiry less than 30 minutes away here too. */
+export const UNLIMITED_PREVIEW_LIFETIME_MINUTES = 35;
 /**
  * The API the `convex` CLI itself calls to learn which deployment a deploy key names
  * (`deployment/url_for_key`, `deployment/team_and_project_for_key`; convex 1.48.0, `cli/lib/deploymentSelection.ts`).
