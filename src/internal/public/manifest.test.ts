@@ -41,6 +41,12 @@ test("environment names must be usable as Convex deployment references", () => {
   expect(named("local-one")).toThrow(/starts with "local-"/);
 });
 
+test("no environment is named like a branch's tag, since its name is its client's tag", () => {
+  const named = (name: string) => () => decode({ ...withEnvironments({ [name]: EMPTY_ENVIRONMENT }), branches: { main: [name] } });
+  expect(named("Preview-Branch-one")).toThrow(/starts with "preview-branch-", which tags the preview clients of a branch/);
+  expect(named("preview-of-branches")).not.toThrow();
+});
+
 test("two environments whose names differ only in case would share a deployment", () => {
   expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Latest: EMPTY_ENVIRONMENT }), branches: { main: ["latest", "Latest"] } })).toThrow(
     'environments "latest" and "Latest" would share one Convex deployment',

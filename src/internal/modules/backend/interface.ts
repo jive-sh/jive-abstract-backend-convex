@@ -12,7 +12,7 @@ export interface IBackend {
   /**
    * Deploys one environment: sets its environment variables, pushes the functions (with a deploy key minted for
    * this run from a team access token, or the package's own production deploy key), runs `afterDeploy`, adds its
-   * custom domains (team access token only), and publishes the matching client.
+   * custom domains (team access token only), and publishes the matching client, which a Preview also tags by branch.
    */
   deploy(input: { readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string>;
 }

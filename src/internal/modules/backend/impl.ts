@@ -1,6 +1,6 @@
 import { Array as Arr, Effect, Option, Record, Redacted, pipe } from "effect";
 import { effunct, implementing, type EffectGen } from "effective-modules";
-import { currentEnvironment, type PipelineContext } from "jive-abstract-library";
+import { PREVIEW_ENVIRONMENT, currentEnvironment, isEnvironment, type PipelineContext } from "jive-abstract-library";
 import { jobVariables } from "../../common/job-variables";
 import {
   BACKEND_CONVEX_KEY,
@@ -70,6 +70,7 @@ export class BackendImpl
     } else {
       yield* Effect.log(`Not publishing the client: this environment's version is already on the registry, and callers keep using it`);
     }
+    if (isEnvironment(environment, PREVIEW_ENVIRONMENT)) yield* clientPackage.tagPreviewBranch({ packageJson, environment, context });
     yield* Effect.log(`Deployed ${packageJson.name} to ${environment}: ${urls.convexCloud}`);
   }
 

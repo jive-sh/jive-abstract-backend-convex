@@ -1,12 +1,12 @@
 import { Array as Arr, Option, Record } from "effect";
 import { PREVIEW_ENVIRONMENT, isEnvironment, type BuildPlan, type PipelineContext, type PlanOrdering, type RunsOn } from "jive-abstract-library";
+import { NPM_TOKEN_SECRET } from "../../common/constants";
 import { BACKEND_CONVEX_KEY, credentialSecretOf, requiredSecretsOf, type PackageJson } from "../../public/manifest";
 import { BASE_BUILD_TARGET } from "./build-target";
 
 const DEFAULT_RUNNER = "ubuntu-latest";
 const DEFAULT_DEPLOY_VERB = "Deploy to";
 const MAIN_BRANCH = "main";
-const NPM_TOKEN_SECRET = "NPM_TOKEN";
 
 function dedupeSecrets(secrets: ReadonlyArray<string>): ReadonlyArray<string> {
   const seen = new Set<string>();

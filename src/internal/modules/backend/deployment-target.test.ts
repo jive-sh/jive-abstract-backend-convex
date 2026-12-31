@@ -19,6 +19,13 @@ test("Preview on a pull request is one deployment per pull request", () => {
   expect(deploymentTargetFor("Preview", context)).toEqual({ _tag: "Preview", previewIdentifier: "pr-42" });
 });
 
+test("a manual run's deployment keeps the name its branch always had, so a later run finds it again", () => {
+  const named = (sourceBranch: string) => deploymentTargetFor("Preview", { ...base, sourceBranch, event: { type: "DIRECT_WORKFLOW_RUN" } });
+  expect(named("main")).toEqual({ _tag: "Preview", previewIdentifier: "branch-main-0d6e4079" });
+  expect(named("feature/Fix_A")).toEqual({ _tag: "Preview", previewIdentifier: "branch-feature-fix-a-991825ac" });
+  expect(named("日本語")).toEqual({ _tag: "Preview", previewIdentifier: "branch-77710aed" });
+});
+
 test("branches that read alike still get distinct preview deployments", () => {
   const first = deploymentTargetFor("Preview", { ...base, sourceBranch: "Fix_A" });
   const second = deploymentTargetFor("Preview", { ...base, sourceBranch: "fix-a" });

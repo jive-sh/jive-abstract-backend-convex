@@ -1,5 +1,5 @@
 import { Array as Arr, Option, Record, Schema, SchemaTransformation, pipe } from "effect";
-import { PREVIEW_ENVIRONMENT, isEnvironment, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
+import { PREVIEW_BRANCH_TAG_PREFIX, PREVIEW_ENVIRONMENT, isEnvironment, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 
 /**
  * The shape a Convex backend package's package.json must have: the fields every Jive package has, plus the
@@ -60,6 +60,9 @@ function deploymentReferenceProblem(environment: string): Option.Option<string> 
   }
   if (reference.startsWith("local-")) {
     return Option.some(`"${environment}" starts with "local-", which Convex refuses as a reference`);
+  }
+  if (reference.startsWith(PREVIEW_BRANCH_TAG_PREFIX)) {
+    return Option.some(`"${environment}" starts with "${PREVIEW_BRANCH_TAG_PREFIX}", which tags the preview clients of a branch`);
   }
   return Option.none();
 }

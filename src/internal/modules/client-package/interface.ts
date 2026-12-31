@@ -28,4 +28,9 @@ export interface IClientPackage {
     readonly context: PipelineContext;
     readonly urls: CanonicalUrls;
   }): EffectGen<void, string>;
+  /**
+   * Points the npm tag of the run's branch (`previewBranchTag`) at this commit's client, which must be published. Without
+   * `NPM_TOKEN` it warns and sets none.
+   */
+  tagPreviewBranch(input: { readonly packageJson: PackageJson; readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string>;
 }

@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 import { randomBytes } from "node:crypto";
-import { BuildPlan, currentEnvironment } from "jive-abstract-library";
+import { BuildPlan, currentEnvironment, previewBranchTag } from "jive-abstract-library";
 import { PackageJsonSchema, type PackageJson } from "../src/internal/public/manifest";
 
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -64,6 +64,13 @@ const registry = Bun.serve({
   async fetch(request) {
     const { origin, pathname } = new URL(request.url);
     const path = decodeURIComponent(pathname.slice(1));
+    const maybeTagging = Option.fromNullOr(/^-\/package\/(.+)\/dist-tags\/([^/]+)$/.exec(path));
+    if (request.method === "PUT" && Option.isSome(maybeTagging)) {
+      const [name, tag] = Schema.decodeUnknownSync(Schema.Tuple([Schema.String, Schema.String]))(maybeTagging.value.slice(1));
+      const version = Schema.decodeUnknownSync(Schema.fromJsonString(Schema.String))(await request.text());
+      Option.getOrThrow(publishedPackage(name)).distTags.set(tag, version);
+      return new Response("{}", { status: 201 });
+    }
     if (request.method === "PUT") {
       const body = Schema.decodeUnknownSync(PublishRequest)(await request.text());
       const entry = Option.getOrElse(publishedPackage(body.name), (): PublishedPackage => ({ distTags: new Map(), tarballs: new Map() }));
@@ -406,6 +413,7 @@ test(
     expect((await latestDeploy(preview.deploymentUrl)).greeting).toBe("hello from Preview");
     const tag = `preview-${sha.slice(0, 8)}`;
     expect(publishedUnderTag(fixtureClientName, tag)).toEqual(Option.some(`0.0.2-${tag}`));
+    expect(publishedUnderTag(fixtureClientName, previewBranchTag("main"))).toEqual(Option.some(`0.0.2-${tag}`));
   },
   HOOK_TIMEOUT_MS,
 );

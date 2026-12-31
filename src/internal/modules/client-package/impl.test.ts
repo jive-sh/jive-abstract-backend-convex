@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Layer, Record, Schema, pipe } from "effect";
+import { FetchHttpClient } from "effect/http";
 import { effunct } from "effective-modules";
 import { COMPLETE_MANIFEST, manifestText } from "../../public/manifest-text.test";
 import { PackageJsonSchema } from "../../public/manifest";
@@ -34,7 +35,7 @@ test("a backend without convex in its dependencies publishes no client, rather t
         })(),
       ),
       // A file system with no operations: the refusal comes before anything is written.
-      Effect.provide(pipe(ClientPackageImpl.Layer, Layer.provide(FileSystem.layerNoop({})))),
+      Effect.provide(pipe(ClientPackageImpl.Layer, Layer.provide(FileSystem.layerNoop({})), Layer.provide(FetchHttpClient.layer))),
     ),
   );
   expect(result).toEqual(

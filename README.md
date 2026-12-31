@@ -138,7 +138,7 @@ you type. Every field is required, so the schema lists everything configurable.
 | `audit` | Built on `jive-abstract-library`'s `defineAuditCommand`: validates `package.json` (schema and cross-field rules), verifies `"$schema": "./package.schema.json"` and that `package.schema.json` exists and matches the current generated schema, type-checks the whole package, runs affected tests, lints it, checks its formatting, and enforces the Convex query-scan rules on affected TypeScript files (or all files with `--all`, `JIVE_AUDIT_FULL=1`, or when no comparison baseline exists; [what the audit needs](#what-the-audit-needs)). Accepts `JIVE_BUILD_TARGET=base` or unset. Reaches no deployment itself. |
 | `deploy-plan` | Selects environments from the pipeline context without calling Convex. The GitHub environment links to the first declared `convexSite` domain or the client package on npm. Each task lists the secrets its deploy needs. The legacy single-environment hook still resolves the live URL when `JIVE_DEPLOY_ENVIRONMENT` is set. |
 | `upload-artifacts` | Nothing. |
-| `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry. |
+| `deploy` | In order: checks whether this environment's client version is already on the registry; ensures the project and deployment; applies environment variables; mints a deploy key and runs `convex deploy`, then `afterDeploy`; deletes the key; adds missing custom domains and sets canonical URLs; publishes the client, unless its version was already on the registry; for `Preview`, [tags the client with the branch](#the-published-client). |
 
 `get-config` remains available as a transitional fallback for unmigrated packages that still keep `jive.cicd` and `jive:cicd:get-config`.
 
@@ -288,6 +288,24 @@ Published under `clientPackageName`, with the version and dist-tag `jive-abstrac
 `latest` so `npm install @example/server-client` resolves to it. A deploy whose version is already on the registry, such as
 a push without a version bump, still deploys the functions but leaves the published client alone, so bump `version`
 whenever callers need a new client (a changed `api`, or new URLs).
+
+**A Preview's client also gets a tag for its git branch**, which the last step of each Preview deploy moves to that commit's
+client. Another package on a branch of the same name, such as the app that calls this backend, finds its server's preview with
+it: `npm view "@example/server-client@$TAG" version`.
+
+- **The tag** is [jive-abstract-library](https://github.com/jive-sh/jive-abstract-library)'s `previewBranchTag(branch)`, such as
+  `preview-branch-feature-new-login-` and a hash for `feature/New Login`. npm takes it for any branch name. It is never `latest`,
+  a commit's `preview-<sha>` or an environment's tag: an environment can't have a name that starts with `preview-branch-`.
+- **Two branches with the same tag** would share it: the last one deployed holds it, and a package on the other branch finds
+  the wrong preview. That takes two names that read alike and whose hashes start with the same 8 digits, a chance of 1 in 4
+  billion for such a pair. Renaming either branch gives it another tag.
+- **A pull request and a manual run of one branch** deploy to two deployments and share the branch's tag, so the last one run
+  holds it.
+- **The tag is set with `NPM_TOKEN`**, and a job without it warns and sets no tag. npm also lets a trusted publisher
+  [manage tags](https://docs.npmjs.com/trusted-publishers#managing-dist-tags-with-trusted-publishing) when its **Allow npm
+  dist-tag** option is on, which this deploy doesn't use yet. A registry named in `publishConfig.registry` is asked without npm's
+  token.
+- **Nothing removes the tag** when the branch is gone. It then names a client whose deployment Convex has deleted.
 
 **The client is published even when the backend's `package.json` says `"private": true`.** That field is about the backend's own
 package, which nothing publishes. The client is another package, and `clientPackageName` names it for publishing. Its manifest

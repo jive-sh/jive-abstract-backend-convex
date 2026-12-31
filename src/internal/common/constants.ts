@@ -14,3 +14,6 @@ export const DEPLOY_KEY_LIFETIME_MINUTES = 35;
  * Convex does not document it; it is the only way a deploy key alone finds its deployment.
  */
 export const CONVEX_CLI_API_URL = "https://api.convex.dev/api";
+export const NPM_REGISTRY_URL = "https://registry.npmjs.org";
+/** The npm token a deploy job publishes the client with. */
+export const NPM_TOKEN_SECRET = "NPM_TOKEN";

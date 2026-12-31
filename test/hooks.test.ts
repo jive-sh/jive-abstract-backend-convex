@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { Option, Record, Schema } from "effect";
-import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, renderPackageSchema } from "jive-abstract-library";
+import { Array as Arr, Option, Record, Schema } from "effect";
+import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, previewBranchTag, renderPackageSchema } from "jive-abstract-library";
 import {
   CONVEX,
   DEPLOYING,
@@ -1260,7 +1260,7 @@ describe("unified deploy-plan", () => {
 
 describe("production on a deploy key and Preview on a team access token", () => {
   const GREETING_SET = { ...EMPTY_ENVIRONMENT, environmentVariables: { GREETING: { value: "hello" } } };
-  const files = planFilesOf({
+  const separateCredentials: PlanManifestText = {
     ...COMPLETE_PLAN_MANIFEST,
     backend: {
       ...COMPLETE_PLAN_MANIFEST.backend,
@@ -1268,7 +1268,8 @@ describe("production on a deploy key and Preview on a team access token", () => 
       environments: JSON.stringify({ latest: GREETING_SET, Preview: { ...GREETING_SET, credential: "CONVEX_TEAM_ACCESS_TOKEN" } }),
       afterDeploy: '{"function":"deploys:record"}',
     },
-  });
+  };
+  const files = planFilesOf(separateCredentials);
   const PULL_REQUEST = { type: "PULL_REQUEST", id: "42", destinationBranch: "main" };
   const PREVIEW_JOB = { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: contextFor(PULL_REQUEST) };
 
@@ -1316,6 +1317,78 @@ describe("production on a deploy key and Preview on a team access token", () => 
         expect(run.stderr).toContain(`Using preview deployment "pr-42": ${PREVIEW}\n`);
         expect(run.exitCode).toBe(0);
       }),
+    TIMEOUT_MS,
+  );
+
+  const BRANCH_TAG = previewBranchTag("main");
+  const TAGGED = `PUT https://registry.npmjs.org/-/package/@example%2fserver-client/dist-tags/${BRANCH_TAG}`;
+  const taggingDeploy: HookInput = {
+    ...TEAM_TOKEN_DEPLOY,
+    files,
+    convex: { ...previewConvex, [TAGGED]: ok({}) },
+    environment: { ...PREVIEW_JOB, CONVEX_TEAM_ACCESS_TOKEN: "team-token", NPM_TOKEN: "npm-secret" },
+  };
+
+  test.concurrent(
+    "tags the client it published with the branch, last",
+    () =>
+      withHookRun(taggingDeploy, (run) => {
+        expect(Arr.last(run.calls)).toEqual(Option.some(`${TAGGED} (Bearer npm-secret) "0.1.0-preview-a1b2c3d4"`));
+        expect(run.calls.filter((call) => call.includes('"publish"'))).toHaveLength(1);
+        expect(run.stderr).toContain(`Tagged @example/server-client@0.1.0-preview-a1b2c3d4 as "${BRANCH_TAG}", the preview of branch "main"\n`);
+        expect(run.stderr).not.toContain("npm-secret");
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "tags a client that was already published, so running an older commit again points the branch back at it",
+    () =>
+      withHookRun({ ...taggingDeploy, commands: [{ matching: " view ", result: { exitCode: 0, stdout: '"0.1.0"', stderr: "" } }] }, (run) => {
+        expect(run.calls.filter((call) => call.includes('"publish"'))).toEqual([]);
+        expect(Arr.last(run.calls)).toEqual(Option.some(`${TAGGED} (Bearer npm-secret) "0.1.0-preview-a1b2c3d4"`));
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails when npm refuses the tag, naming it",
+    () =>
+      withHookRun({ ...taggingDeploy, convex: { ...previewConvex, [TAGGED]: { status: 403, body: "no" } } }, (run) => {
+        expect(run.stderr).toEndWith(`✗ Could not tag @example/server-client@0.1.0-preview-a1b2c3d4 as "${BRANCH_TAG}": the registry answered 403: no\n`);
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "sets no tag without npm's token, and says so",
+    () =>
+      withHookRun({ ...taggingDeploy, environment: { ...PREVIEW_JOB, CONVEX_TEAM_ACCESS_TOKEN: "team-token" } }, (run) => {
+        expect(run.calls.filter((call) => call.includes("dist-tags"))).toEqual([]);
+        expect(run.stderr).toContain(`as "${BRANCH_TAG}": that takes NPM_TOKEN, which this job does not have\n`);
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "tags no client but a preview's, and sends npm's token to no other registry",
+    async () => {
+      await withHookRun({ ...DEPLOY_KEY_DEPLOY, files, environment: { ...DEPLOY_KEY_DEPLOY.environment, NPM_TOKEN: "npm-secret" } }, (run) => {
+        expect(run.calls.filter((call) => call.includes("dist-tags"))).toEqual([]);
+        expect(run.exitCode).toBe(0);
+      });
+      const elsewhere = TAGGED.replace("https://registry.npmjs.org", "https://npm.example.com");
+      const fields = { ...separateCredentials.fields, publishConfig: '{"registry":"https://npm.example.com/"}' };
+      const published = planFilesOf({ ...separateCredentials, fields });
+      await withHookRun({ ...taggingDeploy, files: published, convex: { ...previewConvex, [elsewhere]: ok({}) } }, (run) => {
+        expect(Arr.last(run.calls)).toEqual(Option.some(`${elsewhere} (no authorization) "0.1.0-preview-a1b2c3d4"`));
+        expect(run.exitCode).toBe(0);
+      });
+    },
     TIMEOUT_MS,
   );
 

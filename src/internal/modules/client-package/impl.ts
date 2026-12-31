@@ -1,8 +1,20 @@
 import { Effect, FileSystem, Option, Record, Schema, pipe } from "effect";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { resolve } from "node:path";
-import { ensureNpm, planNpmRelease, publishPackage, releaseDistTag, releaseVersion, type DeployPlan, type PipelineContext } from "jive-abstract-library";
-import { CLIENT_PACKAGE_DIR, CONVEX_CONFIG_FILE, CONVEX_GENERATED_DIR } from "../../common/constants";
+import {
+  currentEnvironment,
+  ensureNpm,
+  planNpmRelease,
+  previewBranchTag,
+  publishPackage,
+  releaseDistTag,
+  releaseVersion,
+  type DeployPlan,
+  type PipelineContext,
+} from "jive-abstract-library";
+import { CLIENT_PACKAGE_DIR, CONVEX_CONFIG_FILE, CONVEX_GENERATED_DIR, NPM_REGISTRY_URL, NPM_TOKEN_SECRET } from "../../common/constants";
+import { jobVariables } from "../../common/job-variables";
 import { BACKEND_CONVEX_KEY, type PackageJson } from "../../public/manifest";
 import type { CanonicalUrls } from "../convex-deployment-api/interface";
 import { backendModules } from "../index";
@@ -74,7 +86,7 @@ const INDEX_D_TS_LINES = [
 
 const indexDTs = (maybeClientExports: Option.Option<ClientExports>): string => [...INDEX_D_TS_LINES, ...reexports(maybeClientExports), ``].join("\n");
 
-export class ClientPackageImpl extends implementing(backendModules.ClientPackage).uses(FileSystem.FileSystem) implements IClientPackage {
+export class ClientPackageImpl extends implementing(backendModules.ClientPackage).uses(FileSystem.FileSystem, HttpClient.HttpClient) implements IClientPackage {
   *checkPublishable(packageJson: PackageJson): EffectGen<void, string> {
     const fs = this.getDependency(FileSystem.FileSystem);
     const text = yield* pipe(
@@ -163,6 +175,37 @@ export class ClientPackageImpl extends implementing(backendModules.ClientPackage
       version,
       distTag,
     });
+  }
+
+  *tagPreviewBranch(input: { readonly packageJson: PackageJson; readonly environment: string; readonly context: PipelineContext }): EffectGen<void, string> {
+    const { packageJson, environment, context } = input;
+    const name = packageJson.jive[BACKEND_CONVEX_KEY].clientPackageName;
+    const version = releaseVersion(packageJson.version, environment, context.sourceCommitSha);
+    const tag = previewBranchTag(context.sourceBranch);
+    const registry = Option.getOrElse(registryOf(packageJson), () => NPM_REGISTRY_URL).replace(/\/+$/, "");
+    const maybeToken = Record.get(jobVariables(currentEnvironment()), NPM_TOKEN_SECRET);
+    // The token is npm's, so no other registry is sent it, as when the client is published.
+    const isNpm = registry === NPM_REGISTRY_URL;
+    if (isNpm && Option.isNone(maybeToken)) {
+      yield* Effect.logWarning(`Not tagging ${name}@${version} as "${tag}": that takes ${NPM_TOKEN_SECRET}, which this job does not have`);
+      return;
+    }
+
+    const purpose = `tag ${name}@${version} as "${tag}"`;
+    const request = HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.put(`${registry}/-/package/${name.replace("/", "%2f")}/dist-tags/${tag}`), version);
+    const response = yield* pipe(
+      isNpm && Option.isSome(maybeToken) ? HttpClientRequest.bearerToken(request, maybeToken.value) : request,
+      this.getDependency(HttpClient.HttpClient).execute,
+      Effect.mapError((e) => `Could not ${purpose}: ${e.message}`),
+    );
+    if (response.status < 200 || response.status >= 300) {
+      const text = yield* pipe(
+        response.text,
+        Effect.mapError((e) => `Could not ${purpose}: reading the registry's reply failed: ${e.message}`),
+      );
+      return yield* Effect.fail(`Could not ${purpose}: the registry answered ${response.status}: ${text.trim().slice(0, 300)}`);
+    }
+    yield* Effect.log(`Tagged ${name}@${version} as "${tag}", the preview of branch "${context.sourceBranch}"`);
   }
 
   /** The module `clientExports` names, checked and ready to publish; none when the manifest names none. */
