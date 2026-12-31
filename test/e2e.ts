@@ -124,6 +124,7 @@ function writeDeployKeyManifest(version: string): void {
             CONNECTION_KEY: { generateOnce: { type: "randomBytes", bytes: 32, prefix: "1:" } },
           },
           customDomains: [],
+          credential: Option.none(),
         },
       },
     },

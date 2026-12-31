@@ -2,7 +2,7 @@ import { Effect, Option, Record, Redacted, Schema, SchemaIssue, pipe } from "eff
 import { HttpClient, HttpClientRequest } from "effect/http";
 import { implementing, type EffectGen } from "effective-modules";
 import { currentEnvironment } from "jive-abstract-library";
-import { CONVEX_CLI_API_URL } from "../../common/constants";
+import { CONVEX_CLI_API_URL, DEPLOY_ENVIRONMENT_VARIABLE } from "../../common/constants";
 import { jobVariables, type JobVariables } from "../../common/job-variables";
 import { BACKEND_CONVEX_KEY, DEPLOY_KEY_SECRET, TEAM_ACCESS_TOKEN_SECRET, credentialSecretOf, type ConvexCredentialSecret } from "../../public/manifest";
 import { backendModules } from "../index";
@@ -66,7 +66,12 @@ export class ConvexCredentialImpl
 {
   *current(): EffectGen<ConvexCredential, string> {
     const packageJson = yield* this.dependencies.Package.load();
-    const maybeSecret = credentialSecretOf(packageJson);
+    const variables = jobVariables(currentEnvironment());
+    const maybeEnvironment = Record.get(variables, DEPLOY_ENVIRONMENT_VARIABLE);
+    if (Option.isNone(maybeEnvironment)) {
+      return yield* Effect.fail(`${DEPLOY_ENVIRONMENT_VARIABLE} is not set, so which environment's Convex credential to use is unknown`);
+    }
+    const maybeSecret = credentialSecretOf(packageJson, maybeEnvironment.value);
     if (Option.isNone(maybeSecret)) {
       return yield* Effect.fail(
         Option.isSome(packageJson.jive.cicd)
@@ -74,7 +79,7 @@ export class ConvexCredentialImpl
           : `jive.${BACKEND_CONVEX_KEY}.credential must be set to ${TEAM_ACCESS_TOKEN_SECRET} or ${DEPLOY_KEY_SECRET}`,
       );
     }
-    return yield* credentialFrom(maybeSecret.value, jobVariables(currentEnvironment()));
+    return yield* credentialFrom(maybeSecret.value, variables);
   }
 
   *deployKeyDeployment(credential: { readonly key: Redacted.Redacted<string>; readonly deploymentName: string }): EffectGen<DeployKeyDeployment, string> {

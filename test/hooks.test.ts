@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { Record, Schema } from "effect";
+import { Option, Record, Schema } from "effect";
 import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, renderPackageSchema } from "jive-abstract-library";
 import {
+  CONVEX,
   DEPLOYING,
   DEPLOYMENT,
   DEPLOY_KEY,
   DEPLOY_KEY_DEPLOY,
+  LATEST,
   MANAGEMENT,
   SHA,
   TEAM_TOKEN_DEPLOY,
@@ -1254,6 +1256,98 @@ describe("unified deploy-plan", () => {
       ),
     TIMEOUT_MS,
   );
+});
+
+describe("production on a deploy key and Preview on a team access token", () => {
+  const GREETING_SET = { ...EMPTY_ENVIRONMENT, environmentVariables: { GREETING: { value: "hello" } } };
+  const files = planFilesOf({
+    ...COMPLETE_PLAN_MANIFEST,
+    backend: {
+      ...COMPLETE_PLAN_MANIFEST.backend,
+      credential: '"CONVEX_DEPLOY_KEY"',
+      environments: JSON.stringify({ latest: GREETING_SET, Preview: { ...GREETING_SET, credential: "CONVEX_TEAM_ACCESS_TOKEN" } }),
+      afterDeploy: '{"function":"deploys:record"}',
+    },
+  });
+  const PULL_REQUEST = { type: "PULL_REQUEST", id: "42", destinationBranch: "main" };
+  const PREVIEW_JOB = { JIVE_DEPLOY_ENVIRONMENT: "Preview", JIVE_PIPELINE_CONTEXT: contextFor(PULL_REQUEST) };
+
+  const PREVIEW = "calm-newt-1";
+  const inPreview = (text: string) => text.replaceAll(LATEST.name, PREVIEW);
+  /** Convex answering for the preview deployment alone: a call to production's deployment has no answer and fails the deploy. */
+  const previewConvex: HookInput["convex"] = {
+    ...Object.fromEntries(Object.entries(CONVEX).map(([request, reply]) => [inPreview(request), { ...reply, body: inPreview(reply.body) }])),
+    [LIST_DEPLOYMENTS]: ok([
+      LATEST,
+      {
+        name: PREVIEW,
+        deploymentType: "preview",
+        reference: "preview/pr-42",
+        previewIdentifier: "pr-42",
+        deploymentUrl: `https://${PREVIEW}.convex.cloud`,
+        kind: "cloud",
+      },
+    ]),
+  };
+
+  test.concurrent(
+    "deploys production as a package with a deploy key alone does",
+    () =>
+      withHookRun({ ...DEPLOY_KEY_DEPLOY, files }, (run) => {
+        expect(run.calls).toEqual(DEPLOY_KEY_CALLS);
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "deploys a pull request to its own deployment, never touching production's",
+    () =>
+      withHookRun({ ...TEAM_TOKEN_DEPLOY, files, convex: previewConvex, environment: { ...PREVIEW_JOB, CONVEX_TEAM_ACCESS_TOKEN: "team-token" } }, (run) => {
+        expect(run.calls).toEqual(
+          TEAM_TOKEN_CALLS.map((call) =>
+            inPreview(call)
+              .replace("server-client@0.1.0", "server-client@0.1.0-preview-a1b2c3d4")
+              .replace('\\"latest\\"', '\\"Preview\\"')
+              .replace('"latest"', '"preview-a1b2c3d4"'),
+          ),
+        );
+        expect(run.calls.join("\n")).not.toContain(LATEST.name);
+        expect(run.stderr).toContain(`Using preview deployment "pr-42": ${PREVIEW}\n`);
+        expect(run.exitCode).toBe(0);
+      }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "stops a Preview deploy that has only production's key, before it reaches Convex",
+    () =>
+      withHookRun({ ...DEPLOY_KEY_DEPLOY, files, environment: { ...PREVIEW_JOB, CONVEX_DEPLOY_KEY: DEPLOY_KEY } }, (run) => {
+        expect(run.calls.filter((call) => call.includes("convex.dev") || call.includes("convex.cloud"))).toEqual([]);
+        expect(run.stderr).toContain("✗ CONVEX_TEAM_ACCESS_TOKEN is not set.");
+        expect(run.exitCode).toBe(1);
+      }),
+    TIMEOUT_MS,
+  );
+
+  const plans = [
+    { name: "a pull request", branch: "feature/preview", event: PULL_REQUEST, environment: "Preview", credential: "CONVEX_TEAM_ACCESS_TOKEN" },
+    { name: "a push to main", branch: "main", event: { type: "COMMIT" }, environment: "latest", credential: "CONVEX_DEPLOY_KEY" },
+  ];
+  for (const { name, branch, event, environment, credential } of plans) {
+    test.concurrent(
+      `asks the pipeline for ${credential} alone on ${name}`,
+      () =>
+        withHookRun({ ...DEPLOY_KEY_DEPLOY, hook: "deploy-plan", files, environment: { JIVE_PIPELINE_CONTEXT: contextOn(branch, event) } }, (run) => {
+          expect(run.calls).toEqual([]);
+          const { tasks } = decodeUnifiedDeployPlanStrict(run.stdout);
+          expect(tasks.map((task) => task.environment)).toEqual([environment]);
+          expect(tasks.map((task) => Option.fromUndefinedOr(task.requiredSecrets))).toEqual([Option.some([credential, "NPM_TOKEN"])]);
+          expect(run.exitCode).toBe(0);
+        }),
+      TIMEOUT_MS,
+    );
+  }
 });
 
 describe("get-config and JIVE_BUILD_TARGET handling", () => {

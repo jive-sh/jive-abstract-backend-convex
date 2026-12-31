@@ -101,14 +101,14 @@ export function deploymentLink(packageJson: PackageJson, environment: string): s
 
 /**
  * The secrets a `deploy` job needs for `environment`: in legacy mode, `jive.cicd.requiredSecrets`; in plan-driven
- * mode without `jive.cicd`, the Convex credential, `NPM_TOKEN` (for publishing the client package), and every
- * `fromSecret` variable declared on that environment.
+ * mode without `jive.cicd`, the Convex credential that environment deploys with, `NPM_TOKEN` (for publishing the client
+ * package), and every `fromSecret` variable declared on that environment.
  */
 export function requiredSecretsForDeployTask(packageJson: PackageJson, environment: string): ReadonlyArray<string> {
   if (Option.isSome(packageJson.jive.cicd)) {
     return dedupeSecrets(requiredSecretsOf(packageJson.jive.cicd.value));
   }
-  const maybeCredential = credentialSecretOf(packageJson);
+  const maybeCredential = credentialSecretOf(packageJson, environment);
   const envFromSecrets = Option.match(Record.get(packageJson.jive[BACKEND_CONVEX_KEY].environments, environment), {
     onNone: (): ReadonlyArray<string> => [],
     onSome: (config) => Object.values(config.environmentVariables).flatMap((spec) => ("fromSecret" in spec ? [spec.fromSecret] : [])),

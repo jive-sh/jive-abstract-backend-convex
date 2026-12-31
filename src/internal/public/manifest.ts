@@ -1,4 +1,4 @@
-import { Array as Arr, Option, Schema, SchemaTransformation, pipe } from "effect";
+import { Array as Arr, Option, Record, Schema, SchemaTransformation, pipe } from "effect";
 import { PREVIEW_ENVIRONMENT, isEnvironment, makeJivePackageJsonSchema, type CicdConfig } from "jive-abstract-library";
 
 /**
@@ -11,10 +11,11 @@ import { PREVIEW_ENVIRONMENT, isEnvironment, makeJivePackageJsonSchema, type Cic
 export const BACKEND_CONVEX_KEY = "backend-convex";
 
 /**
- * The two credentials a package can deploy with; `jive.cicd.requiredSecrets` lists exactly one, and that one is what
- * every hook authenticates with. A team access token reaches the Management API, so the hooks create the project
- * and deployments and manage custom domains (https://docs.convex.dev/management-api#authorization). A production
- * deploy key names one existing deployment and reaches only it (https://docs.convex.dev/cli/deploy-key-types#production-deploy-keys).
+ * The two credentials an environment can deploy with. The package names one for all of them, and an environment can name
+ * the other for itself; under legacy `jive.cicd`, `requiredSecrets` lists exactly one for all. A team access token
+ * reaches the Management API, so the hooks create the project and deployments and manage custom domains
+ * (https://docs.convex.dev/management-api#authorization). A production deploy key names one existing deployment
+ * and reaches only it (https://docs.convex.dev/cli/deploy-key-types#production-deploy-keys).
  */
 export const TEAM_ACCESS_TOKEN_SECRET = "CONVEX_TEAM_ACCESS_TOKEN";
 export const DEPLOY_KEY_SECRET = "CONVEX_DEPLOY_KEY";
@@ -132,6 +133,12 @@ const EnvironmentConfig = Schema.Struct({
     description:
       "Domains served by this environment's deployment. A domain absent from this list is never deleted, only reported. Must be empty for Preview, since a domain points at one deployment.",
   }),
+  credential: Schema.OptionFromOptionalKey(
+    ConvexCredentialSecretSchema.annotate({
+      description:
+        'Convex credential secret name for this environment alone, when it differs from the `credential` of the package. No other deploy job lists it. "CONVEX_TEAM_ACCESS_TOKEN" on Preview gives pull requests preview deployments while production keeps CONVEX_DEPLOY_KEY.',
+    }),
+  ),
 });
 export type EnvironmentConfig = typeof EnvironmentConfig.Type;
 
@@ -234,18 +241,18 @@ function environmentShapeProblems(backend: BackendConvexConfig): ReadonlyArray<s
 
 /**
  * What a production deploy key cannot do, since only the Management API, which takes a team access token, can:
- * create a preview deployment per pull request, or add custom domains.
+ * create a preview deployment per pull request, or add custom domains. `environments` are the ones deploying with a key.
  */
-function deployKeyProblems(backend: BackendConvexConfig, previews: boolean, hasLegacyCicd: boolean): ReadonlyArray<string> {
+function deployKeyProblems(environments: BackendConvexConfig["environments"], previews: boolean, hasLegacyCicd: boolean): ReadonlyArray<string> {
   const problems: Array<string> = [];
   if (previews) {
     problems.push(
       hasLegacyCicd
         ? `jive.cicd.deploy.previews needs ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`
-        : `Preview deployments need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments`,
+        : `Preview deployments need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot create preview deployments. Preview can name it as its own credential`,
     );
   }
-  for (const [name, config] of Object.entries(backend.environments)) {
+  for (const [name, config] of Object.entries(environments)) {
     if (config.customDomains.length > 0) {
       problems.push(
         `"${name}" declares custom domains, which need ${TEAM_ACCESS_TOKEN_SECRET}: a ${DEPLOY_KEY_SECRET} cannot reach the Management API that adds them`,
@@ -265,6 +272,22 @@ function unlistedSecretProblems(backend: BackendConvexConfig, requiredSecrets: R
     ),
   );
 }
+
+/**
+ * An environment's own credential beside `jive.cicd`, whose one `requiredSecrets` list reaches every deploy job: each
+ * job would hold both credentials, which every hook refuses.
+ */
+function legacyCredentialProblems(backend: BackendConvexConfig): ReadonlyArray<string> {
+  return Object.entries(backend.environments).flatMap(([name, config]) =>
+    Option.isSome(config.credential)
+      ? [`"${name}" has a credential of its own, which needs jive.cicd removed: jive.cicd.requiredSecrets gives every deploy job the same secrets`]
+      : [],
+  );
+}
+
+/** The credential an environment deploys with: its own, or else the package's. */
+const declaredCredential = (backend: BackendConvexConfig, config: EnvironmentConfig): Option.Option<ConvexCredentialSecret> =>
+  Option.orElse(config.credential, () => backend.credential);
 
 /**
  * The whole package.json. Checks that span `jive.cicd` (when present) and this abstract's block run here, at decode:
@@ -292,28 +315,37 @@ export const PackageJsonSchema = makeJivePackageJsonSchema({ [BACKEND_CONVEX_KEY
               `jive.cicd.requiredSecrets must include exactly one of ${TEAM_ACCESS_TOKEN_SECRET} and ${DEPLOY_KEY_SECRET}, the credential every deploy hook uses; it lists ${credentials.length === 0 ? "neither" : "both"}`,
             ]),
         ...credentialMismatch,
-        ...(Option.contains(maybeListed, DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, cicd.deploy.previews, true) : []),
+        ...legacyCredentialProblems(backend),
+        ...(Option.contains(maybeListed, DEPLOY_KEY_SECRET) ? deployKeyProblems(backend.environments, cicd.deploy.previews, true) : []),
         ...unlistedSecretProblems(backend, requiredSecretsOf(cicd)),
       ];
       return problems.length === 0 ? true : problems.join("\n");
     }
 
-    const hasPreview = Object.keys(backend.environments).some((name) => isEnvironment(name, PREVIEW_ENVIRONMENT));
+    const withDeployKey = Record.filter(backend.environments, (config) => Option.contains(declaredCredential(backend, config), DEPLOY_KEY_SECRET));
+    const previewsWithDeployKey = Object.keys(withDeployKey).some((name) => isEnvironment(name, PREVIEW_ENVIRONMENT));
     const problems = [
       ...environmentShapeProblems(backend),
       ...(Option.isSome(backend.credential)
         ? []
         : [`jive.${BACKEND_CONVEX_KEY}.credential must be "${TEAM_ACCESS_TOKEN_SECRET}" or "${DEPLOY_KEY_SECRET}" when jive.cicd is omitted`]),
-      ...(Option.contains(backend.credential, DEPLOY_KEY_SECRET) ? deployKeyProblems(backend, hasPreview, false) : []),
+      ...deployKeyProblems(withDeployKey, previewsWithDeployKey, false),
     ];
     return problems.length === 0 ? true : problems.join("\n");
   }),
 );
 export type PackageJson = typeof PackageJsonSchema.Type;
 
-/** The Convex credential secret declared by this package (`jive["backend-convex"].credential` or legacy `jive.cicd.requiredSecrets`). */
-export function credentialSecretOf(packageJson: PackageJson): Option.Option<ConvexCredentialSecret> {
-  const maybeDeclared = packageJson.jive[BACKEND_CONVEX_KEY].credential;
+/**
+ * The Convex credential secret `environment` deploys with: its own `credential`, else the package's
+ * (`jive["backend-convex"].credential`), else the one legacy `jive.cicd.requiredSecrets` lists.
+ */
+export function credentialSecretOf(packageJson: PackageJson, environment: string): Option.Option<ConvexCredentialSecret> {
+  const backend = packageJson.jive[BACKEND_CONVEX_KEY];
+  const maybeDeclared = Option.match(Record.get(backend.environments, environment), {
+    onNone: () => backend.credential,
+    onSome: (config) => declaredCredential(backend, config),
+  });
   if (Option.isSome(maybeDeclared)) return maybeDeclared;
   return Option.flatMap(packageJson.jive.cicd, (cicd) => {
     const listed = listedCredentialSecrets(cicd);

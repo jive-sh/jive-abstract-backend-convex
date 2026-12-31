@@ -1,4 +1,6 @@
 export const CLI_CMD_NAME = "jive-backend-convex";
+/** The variable naming the environment a deploy job deploys, as Jive's CI/CD contract passes it. */
+export const DEPLOY_ENVIRONMENT_VARIABLE = "JIVE_DEPLOY_ENVIRONMENT";
 export const CONVEX_MANAGEMENT_API_URL = "https://api.convex.dev/v1";
 /** Where `deploy` assembles the client package before publishing it; under dist/ so it is never committed. */
 export const CLIENT_PACKAGE_DIR = "dist/client";

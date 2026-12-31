@@ -11,7 +11,8 @@ export const DEPLOYMENT = "https://happy-otter-123.convex.cloud/api/v1";
 
 const ok = (body: object): Reply => ({ status: 200, body: JSON.stringify(body) });
 
-const LATEST = {
+/** The deployment of the environment `latest`, as the Management API lists it. */
+export const LATEST = {
   name: "happy-otter-123",
   deploymentType: "prod",
   reference: "latest",

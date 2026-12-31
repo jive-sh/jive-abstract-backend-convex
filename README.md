@@ -23,7 +23,7 @@ The abstract itself is an ordinary library: it builds and publishes through
   per pull request (`pr-<number>`), which Convex deletes after its retention period.
 - **Credential**: what every hook authenticates to Convex with. A package sets `jive["backend-convex"].credential` to
   one of two secret names (or, during legacy `jive.cicd` transition, lists exactly one in `jive.cicd.requiredSecrets`),
-  and that one is used:
+  and that one is used, except by an environment that [names its own](#previews-beside-a-production-deploy-key):
   - **Team access token** (`CONVEX_TEAM_ACCESS_TOKEN`): a Convex [team token](https://docs.convex.dev/management-api#authorization),
     the only credential the Management API takes. The hooks create the project and deployments, add custom domains,
     and for each push mint a [deploy key](https://docs.convex.dev/cli/deploy-key-types) for that one deployment,
@@ -33,8 +33,8 @@ The abstract itself is an ordinary library: it builds and publishes through
     made in the Convex dashboard under that deployment's settings, where you "choose which actions it's allowed to
     perform" ([from the dashboard](https://docs.convex.dev/cli/deploy-key-types#from-the-dashboard)). It reaches that
     deployment's own API too ([authorization](https://docs.convex.dev/deployment-platform-api#authorization)), but
-    not the Management API, so the deployment must already exist and the package can have neither previews nor
-    custom domains (see below).
+    not the Management API, so the deployment must already exist and an environment that uses the key can't be
+    `Preview` or have custom domains (see below).
 
 ## Extending it
 
@@ -114,10 +114,11 @@ you type. Every field is required, so the schema lists everything configurable.
 | `clientPackageName` | The npm name the client is published under, such as `@example/server-client`. Its version check and its publish both use this name. |
 | `clientExports` | `{ "file": "client-exports.ts" }`, a module of the backend whose exports the client passes on ([below](#the-backends-own-exports)), or `null` for none. Required since 0.9.0. |
 | `region` | Region for deployments the abstract creates. An existing deployment never moves. |
-| `credential` | `"CONVEX_TEAM_ACCESS_TOKEN"` or `"CONVEX_DEPLOY_KEY"`. Required when `jive.cicd` is omitted. |
+| `credential` | `"CONVEX_TEAM_ACCESS_TOKEN"` or `"CONVEX_DEPLOY_KEY"`, for every environment that names none of its own. Required when `jive.cicd` is omitted. |
 | `environments` | One entry per deploy environment. Non-`Preview` entries deploy sequentially on `main` pushes and manual runs; a `Preview` entry deploys on pull requests and manual runs on non-`main` branches. (When legacy `jive.cicd` is still present, entries must match `jive.cicd.deploy.branches` and `previews`.) |
 | `environments.*.environmentVariables` | `{ "value": "…" }` is written on every deploy. `{ "generateOnce": … }` is generated only when the deployment provably lacks it (below). `{ "fromSecret": "<SECRET>" }` writes that deploy secret's value on every deploy where it differs, never logging it; unified `deploy-plan` automatically includes each declared `fromSecret` in that environment's `requiredSecrets` (under legacy `jive.cicd`, `jive.cicd.requiredSecrets` must list it), and a job without it fails the deploy. It is for a credential the backend itself uses, such as `-sh/server`'s Convex team access token. Variables not declared here are left alone and listed by name in the log. |
 | `environments.*.customDomains` | `domain`, `destination` (`convexCloud` for the client API, `convexSite` for HTTP actions, see [custom domains](https://docs.convex.dev/production/custom-domains)) and `canonical`. Must be empty for `Preview`. |
+| `environments.*.credential` | Optional. The credential this environment deploys with instead of the package's ([below](#previews-beside-a-production-deploy-key)). Not allowed beside legacy `jive.cicd`. |
 | `afterDeploy` | A function run after every push with `{ "sourceCommitSha", "environment" }`, or `null`. It may be internal. |
 
 `generateOnce` types:
@@ -194,15 +195,41 @@ audit accepts; `test/convex-absence.test.ts` runs them all.
 | A function whose `returns` allows `v.null()` | `return null` | return nothing, which Convex sends as null |
 | A field whose own validator is `v.union(…, v.null())` | `{ account, limit: null }` | `encodeLimit({ account, limit: maybeLimit })`, with `Schema.OptionFromNullOr` for the field, or `v.optional` and no field |
 
+### Previews beside a production deploy key
+
+A production deploy key can't create a preview deployment, so a backend whose production deploys with one names another
+credential for `Preview` alone:
+
+```jsonc
+"credential": "CONVEX_DEPLOY_KEY",
+"environments": {
+  "latest": { "environmentVariables": {}, "customDomains": [] },
+  "Preview": { "environmentVariables": {}, "customDomains": [], "credential": "CONVEX_TEAM_ACCESS_TOKEN" }
+}
+```
+
+`deploy-plan` lists each environment's own credential in its task's `requiredSecrets`, so the pipeline gives the `latest`
+job the deploy key and the `Preview` job the team access token, never both. Production deploys as it did without previews.
+Any environment can name its own credential, such as a `Staging` that the hooks create.
+
+**What a preview can reach.** The running preview has a database of its own and the variables its environment declares, plus
+any [default variables](https://docs.convex.dev/production/environment-variables#project-environment-variable-defaults) the
+Convex project gives new preview deployments, which the deploy log names as not declared. The `Preview` deploy job is
+different. It runs the pull request's code with a team access token, which reaches every deployment of the team, production
+included. The hooks use it only on the pull request's own deployment, but nothing in Convex limits it to that. GitHub gives
+a repository's secrets to any branch pushed to that repository, so whoever can push one can read the token as soon as the
+repository stores it, with or without previews. GitHub gives no secret to a pull request from a fork ([secrets in forks](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflows-in-forked-repositories)),
+whose `Preview` job therefore fails for the missing secret.
+
 ### Deploying with a production deploy key
 
-With `credential: "CONVEX_DEPLOY_KEY"` (or `CONVEX_DEPLOY_KEY` in legacy `jive.cicd.requiredSecrets`), each step uses the key, or cannot run:
+For an environment whose credential is `"CONVEX_DEPLOY_KEY"` (or `CONVEX_DEPLOY_KEY` in legacy `jive.cicd.requiredSecrets`), each step of its deploy uses the key, or cannot run:
 
 | Step | With a deploy key | Source |
 | --- | --- | --- |
 | Find the deployment | Asked of Convex with the key alone, as the `convex` CLI does (`deployment/url_for_key`, `deployment/team_and_project_for_key`; undocumented, read from convex 1.48.0's `deploymentSelection.ts`). The deploy stops unless its team id, project slug and reference are the manifest's team, project and the environment's name in lowercase. | CLI source |
 | Create the project or a deployment | Cannot: Management API. The deployment must exist, with that reference. | [Management API authorization](https://docs.convex.dev/management-api#authorization) |
-| Preview deployments | Cannot: one is created per pull request. `previews` must be false. | same |
+| Preview deployments | Cannot: one is created per pull request. `Preview` must [name a team access token as its own credential](#previews-beside-a-production-deploy-key); under legacy `jive.cicd`, `previews` must be false. | same |
 | Environment variables, canonical URLs | Through the deployment's own API with `Convex <key>`. | [Deployment API authorization](https://docs.convex.dev/deployment-platform-api#authorization) |
 | Push and `afterDeploy` | `convex deploy` and `convex run` with the key itself; no key is minted or deleted. | [Production deploy keys](https://docs.convex.dev/cli/deploy-key-types#production-deploy-keys) |
 | Custom domains | Cannot list or add them: Management API. `customDomains` must be empty; canonical URLs are left as they are. | [Management API authorization](https://docs.convex.dev/management-api#authorization) |
@@ -228,8 +255,8 @@ Convex's docs name no action for reading the canonical URLs, which legacy single
 this repo's end-to-end test mints a key with exactly the actions above and runs every hook with it, so a key with
 them is known to be enough.
 
-A key that is not a production key (`dev:`, `preview:`) is refused. If the variable the manifest does not list is
-set as well, every hook refuses rather than guess which credential acts; Jive's pipeline only exports the secrets
+A key that is not a production key (`dev:`, `preview:`) is refused. If the variable the manifest does not name for the
+environment is set as well, every hook refuses rather than guess which credential acts; Jive's pipeline only exports the secrets
 `requiredSecrets` lists, so this guards local runs and misconfigured environments. A Management API call made under
 a deploy key fails naming its step, never silently.
 

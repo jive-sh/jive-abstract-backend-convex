@@ -180,6 +180,20 @@ describe("selectDeployEnvironments and deploy task metadata", () => {
     expect(encodeUnifiedDeployPlanStrict(samplePlan)).toEqual(samplePlan);
   });
 
+  test("each deploy job lists only the Convex credential of its own environment", () => {
+    const Preview = { ...EMPTY_ENVIRONMENT, credential: "CONVEX_TEAM_ACCESS_TOKEN" };
+    const pkg = decodePlan({
+      ...COMPLETE_PLAN_MANIFEST,
+      backend: {
+        ...COMPLETE_PLAN_MANIFEST.backend,
+        credential: '"CONVEX_DEPLOY_KEY"',
+        environments: JSON.stringify({ latest: EMPTY_ENVIRONMENT, Preview }),
+      },
+    });
+    expect(requiredSecretsForDeployTask(pkg, "Preview")).toEqual(["CONVEX_TEAM_ACCESS_TOKEN", "NPM_TOKEN"]);
+    expect(requiredSecretsForDeployTask(pkg, "latest")).toEqual(["CONVEX_DEPLOY_KEY", "NPM_TOKEN"]);
+  });
+
   test("legacy jive.cicd manifest honors custom branches, ordering, verb, and requiredSecrets", () => {
     const raw = manifestText({
       ...COMPLETE_MANIFEST,

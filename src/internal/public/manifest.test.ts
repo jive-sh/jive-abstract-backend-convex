@@ -138,13 +138,55 @@ test("clientPackageName is required and must be an npm package name", () => {
 test("a plan-mode manifest without jive.cicd decodes with jive.backend-convex.credential", () => {
   const decoded = decodePlan(COMPLETE_PLAN_MANIFEST);
   expect(decoded.jive.cicd).toEqual(Option.none());
-  expect(credentialSecretOf(decoded)).toEqual(Option.some("CONVEX_TEAM_ACCESS_TOKEN"));
+  expect(credentialSecretOf(decoded, "latest")).toEqual(Option.some("CONVEX_TEAM_ACCESS_TOKEN"));
 
   const withDeployKey = decodePlan({
     ...COMPLETE_PLAN_MANIFEST,
     backend: { ...COMPLETE_PLAN_MANIFEST.backend, credential: '"CONVEX_DEPLOY_KEY"' },
   });
-  expect(credentialSecretOf(withDeployKey)).toEqual(Option.some("CONVEX_DEPLOY_KEY"));
+  expect(credentialSecretOf(withDeployKey, "latest")).toEqual(Option.some("CONVEX_DEPLOY_KEY"));
+});
+
+const planWith = (credential: string, environments: object): PlanManifestText => ({
+  ...COMPLETE_PLAN_MANIFEST,
+  backend: { ...COMPLETE_PLAN_MANIFEST.backend, credential: JSON.stringify(credential), environments: JSON.stringify(environments) },
+});
+
+test("an environment deploys with its own credential when it names one, and every other with the package's", () => {
+  const Preview = { ...EMPTY_ENVIRONMENT, credential: "CONVEX_TEAM_ACCESS_TOKEN" };
+  const decoded = decodePlan(planWith("CONVEX_DEPLOY_KEY", { latest: EMPTY_ENVIRONMENT, Preview }));
+  expect(credentialSecretOf(decoded, "Preview")).toEqual(Option.some("CONVEX_TEAM_ACCESS_TOKEN"));
+  expect(credentialSecretOf(decoded, "latest")).toEqual(Option.some("CONVEX_DEPLOY_KEY"));
+});
+
+test("what a deploy key cannot do is refused for the environments that deploy with one, and for no other", () => {
+  const domain = { domain: "api.example.com", destination: "convexCloud", canonical: true };
+  const withDomain = { ...EMPTY_ENVIRONMENT, customDomains: [domain] };
+  const DEPLOY_KEY = { credential: "CONVEX_DEPLOY_KEY" };
+  const TEAM_TOKEN = { credential: "CONVEX_TEAM_ACCESS_TOKEN" };
+
+  expect(() => decodePlan(planWith("CONVEX_TEAM_ACCESS_TOKEN", { latest: EMPTY_ENVIRONMENT, Preview: { ...EMPTY_ENVIRONMENT, ...DEPLOY_KEY } }))).toThrow(
+    /Preview deployments need CONVEX_TEAM_ACCESS_TOKEN/,
+  );
+  expect(() => decodePlan(planWith("CONVEX_TEAM_ACCESS_TOKEN", { latest: { ...withDomain, ...DEPLOY_KEY } }))).toThrow(/"latest" declares custom domains/);
+  expect(() => decodePlan(planWith("CONVEX_DEPLOY_KEY", { latest: withDomain, Staging: { ...withDomain, ...TEAM_TOKEN } }))).toThrow(
+    /"latest" declares custom domains/,
+  );
+  expect(() => decodePlan(planWith("CONVEX_DEPLOY_KEY", { latest: EMPTY_ENVIRONMENT, Staging: { ...withDomain, ...TEAM_TOKEN } }))).not.toThrow();
+});
+
+test("an environment's own credential must be one of the two, and does not stand in for the package's", () => {
+  const Preview = { ...EMPTY_ENVIRONMENT, credential: "CONVEX_TEAM_ACCESS_TOKEN" };
+  expect(() => decodePlan(planWith("CONVEX_DEPLOY_KEY", { latest: { ...EMPTY_ENVIRONMENT, credential: "NPM_TOKEN" } }))).toThrow(/credential/);
+  const { backend } = planWith("CONVEX_DEPLOY_KEY", { latest: EMPTY_ENVIRONMENT, Preview });
+  expect(() => decodePlan({ ...COMPLETE_PLAN_MANIFEST, backend: Record.remove(backend, "credential") })).toThrow(/jive\.backend-convex\.credential must be/);
+});
+
+test("an environment's own credential is refused beside jive.cicd, which gives every deploy job the same secrets", () => {
+  const Preview = { ...EMPTY_ENVIRONMENT, credential: "CONVEX_TEAM_ACCESS_TOKEN" };
+  expect(() => decode({ ...withEnvironments({ latest: EMPTY_ENVIRONMENT, Preview }), previews: true })).toThrow(
+    /"Preview" has a credential of its own, which needs jive\.cicd removed/,
+  );
 });
 
 test("a plan-mode manifest without jive.cicd requires jive.backend-convex.credential", () => {
