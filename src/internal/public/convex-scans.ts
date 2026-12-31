@@ -44,6 +44,12 @@ const SOURCE_FILE = /\.(?:[cm]?ts|tsx)$/;
 const DECLARATION_FILE = /\.d\.[cm]?ts$/;
 const SKIP_DIRS: ReadonlySet<string> = new Set([".git", "node_modules", "dist", "_generated", ".convex", "build", "coverage"]);
 
+/** Whether a package-relative path is a non-generated TypeScript file inspected by Convex scan rules. */
+export function isConvexScanSourceFile(path: string): boolean {
+  if (!SOURCE_FILE.test(path) || DECLARATION_FILE.test(path)) return false;
+  return !path.split(/[\\/]/).some((segment) => SKIP_DIRS.has(segment));
+}
+
 /** Methods on Convex `QueryInitializer` that trigger a full-table scan when called without `.withIndex(...)` or `.withSearchIndex(...)`. */
 const UNINDEXED_SCAN_METHODS: ReadonlyArray<string> = ["order", "filter", "collect", "take", "first", "unique", "paginate"];
 const INSPECTED_METHODS: ReadonlySet<string> = new Set(["fullTableScan", ...UNINDEXED_SCAN_METHODS]);
@@ -383,7 +389,7 @@ export function findConvexScanProblems(input: ConvexScanInput): ReadonlyArray<Co
   const rootDir = resolve(input.rootDir);
   const files = Option.match(input.maybeFiles, {
     onNone: () => discoverTypeScriptFiles(rootDir),
-    onSome: (given) => given.filter((file) => SOURCE_FILE.test(file) && !DECLARATION_FILE.test(file)),
+    onSome: (given) => given.filter(isConvexScanSourceFile),
   });
   if (files.length === 0) return [];
 
@@ -436,17 +442,19 @@ export function formatConvexScanFindings(findings: ReadonlyArray<ConvexScanFindi
   return `${findings.length} Convex query scan problem(s):\n${lines.join("\n")}`;
 }
 
+/** Runs Convex query scan rules without recording step timing (used by callers that wrap with `withCiStepTiming`, such as `AuditLintExtension`). */
+export function runConvexScanChecks(input: ConvexScanInput): Effect.Effect<void, string> {
+  return Effect.gen(function* () {
+    yield* Effect.log("Running Convex query scan rules (no-convex-full-table-scan, no-convex-unbounded-read)");
+    const findings = findConvexScanProblems(input);
+    if (findings.length > 0) {
+      return yield* Effect.fail(`Convex query scan rules failed:\n${formatConvexScanFindings(findings)}`);
+    }
+    yield* Effect.log("0 Convex query scan problem(s)");
+  });
+}
+
 /** Effect wrapper for CI/CD audit hooks: logs progress and fails with formatted findings if any Convex scan violation is found. */
 export function auditConvexScans(input: ConvexScanInput): Effect.Effect<void, string> {
-  return withCiStepTiming(
-    "audit:lint-scans",
-    Effect.gen(function* () {
-      yield* Effect.log("Running Convex query scan rules (no-convex-full-table-scan, no-convex-unbounded-read)");
-      const findings = findConvexScanProblems(input);
-      if (findings.length > 0) {
-        return yield* Effect.fail(`Convex query scan rules failed:\n${formatConvexScanFindings(findings)}`);
-      }
-      yield* Effect.log("0 Convex query scan problem(s)");
-    }),
-  );
+  return withCiStepTiming("audit:lint-scans", runConvexScanChecks(input));
 }

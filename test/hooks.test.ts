@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Record, Schema } from "effect";
-import { BuildPlan, UnifiedDeployPlan } from "jive-abstract-library";
+import { BuildPlan, PACKAGE_SCHEMA_FILE, UnifiedDeployPlan, renderPackageSchema } from "jive-abstract-library";
 import {
   DEPLOYING,
   DEPLOYMENT,
@@ -13,6 +13,7 @@ import {
   contextFor,
   filesOf,
 } from "./hook-scenarios";
+import { PackageJsonSchema } from "../src/internal/public/manifest";
 import {
   COMPLETE_MANIFEST,
   COMPLETE_PLAN_MANIFEST,
@@ -926,13 +927,35 @@ describe("build", () => {
     "stand alone, without the backend's source (https://docs.convex.dev/config/convex.json).";
 
   test.concurrent(
-    "typechecks the functions and reaches nothing else",
+    "typechecks the functions, writes package.schema.json, and reaches nothing else",
     () =>
-      withHookRun(building, (run) => {
+      withHookRun(building, async (run) => {
         expect(run.calls).toEqual([TYPECHECKED]);
-        expect(run.stderr).toBe("Build complete\n");
+        expect(await run.read(PACKAGE_SCHEMA_FILE)).toBe(renderPackageSchema(PackageJsonSchema));
+        expect(run.stderr).toBe(`Updated ${PACKAGE_SCHEMA_FILE}\nBuild complete\n`);
         expect(run.exitCode).toBe(0);
       }),
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "writes package.schema.json and sets $schema in package.json when $schema is missing",
+    () =>
+      withHookRun(
+        {
+          ...building,
+          files: filesOf({ ...DEPLOYING, fields: Record.remove(DEPLOYING.fields, "$schema") }),
+        },
+        async (run) => {
+          expect(run.calls).toEqual([TYPECHECKED]);
+          expect(await run.read(PACKAGE_SCHEMA_FILE)).toBe(renderPackageSchema(PackageJsonSchema));
+          const SchemaLink = Schema.fromJsonString(Schema.Struct({ $schema: Schema.String }));
+          const decodeSchema = Schema.decodeUnknownSync(SchemaLink, { onExcessProperty: "ignore" });
+          expect(decodeSchema(await run.read("package.json")).$schema).toBe("./package.schema.json");
+          expect(run.stderr).toBe(`Updated ${PACKAGE_SCHEMA_FILE}\nBuild complete\n`);
+          expect(run.exitCode).toBe(0);
+        },
+      ),
     TIMEOUT_MS,
   );
 
@@ -1265,7 +1288,8 @@ describe("get-config and JIVE_BUILD_TARGET handling", () => {
         },
         async (run) => {
           expect(run.exitCode).toBe(0);
-          expect(run.stderr).toBe("Build complete\n");
+          expect(run.stderr).toBe(`Updated ${PACKAGE_SCHEMA_FILE}\nBuild complete\n`);
+          expect(await run.read(PACKAGE_SCHEMA_FILE)).toBe(renderPackageSchema(PackageJsonSchema));
           expect(await run.read("dist/marker.txt")).toBe("keep-me\n");
         },
       ),

@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { Record } from "effect";
-import { CI_TELEMETRY_DISABLED_ENV, currentEnvironment } from "jive-abstract-library";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { CI_TELEMETRY_DISABLED_ENV, PACKAGE_SCHEMA_FILE, currentEnvironment, renderPackageSchema } from "jive-abstract-library";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PackageJsonSchema } from "../src/internal/public/manifest";
 
 /**
  * The audit hook as a Convex backend's pipeline runs it, in a copy of the backend in test/fixture that is installed and in
@@ -20,9 +21,9 @@ const ABSTRACT = "jive-abstract-backend-convex";
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), "backend-convex-audit-")));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
-/** This process's environment without Convex credentials or outer Jive CI variables, and with CI telemetry disabled for isolated test subprocesses. */
+/** Process environment without Convex credentials or outer Jive/GitHub Actions variables, with CI telemetry disabled for isolated test subprocesses. */
 const environment: Readonly<Record<string, string>> = {
-  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_")),
+  ...Record.filter(currentEnvironment(), (_, name) => !name.startsWith("CONVEX_") && !name.startsWith("JIVE_") && name !== "GITHUB_ACTIONS"),
   [CI_TELEMETRY_DISABLED_ENV]: "1",
 };
 
@@ -49,7 +50,8 @@ async function newBackend(name: string): Promise<string> {
     recursive: true,
     filter: (source) => !source.endsWith("node_modules"),
   });
-  writeFileSync(join(backend, ".gitignore"), "node_modules\n");
+  writeFileSync(join(backend, ".gitignore"), `node_modules\n${PACKAGE_SCHEMA_FILE}\n`);
+  writeFileSync(join(backend, PACKAGE_SCHEMA_FILE), renderPackageSchema(PackageJsonSchema));
   mkdirSync(join(backend, "node_modules"));
   const installed = join(checkout, "node_modules");
   for (const entry of readdirSync(installed).filter((each) => each !== ABSTRACT)) symlinkSync(join(installed, entry), join(backend, "node_modules", entry));
@@ -58,9 +60,13 @@ async function newBackend(name: string): Promise<string> {
   return backend;
 }
 
-async function audit(backend: string, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ readonly exitCode: number; readonly output: string }> {
+async function audit(
+  backend: string,
+  extraEnv: Readonly<Record<string, string>> = {},
+  extraArgs: ReadonlyArray<string> = [],
+): Promise<{ readonly exitCode: number; readonly output: string }> {
   expect((await run(["git", "add", "--all"], backend)).exitCode).toBe(0);
-  return await run([process.execPath, CLI, "cicd", "audit"], backend, extraEnv);
+  return await run([process.execPath, CLI, "cicd", "audit", ...extraArgs], backend, extraEnv);
 }
 
 describe("audit", () => {
@@ -112,6 +118,79 @@ describe("audit", () => {
         exitCode: 0,
         output: "",
       });
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails when package.schema.json is missing, stale, or package.json has invalid manifest or $schema",
+    async () => {
+      const backend = await newBackend("package-schema-checks");
+      const schemaPath = join(backend, PACKAGE_SCHEMA_FILE);
+      const packageJsonPath = join(backend, "package.json");
+      const originalPackageJson = readFileSync(packageJsonPath, "utf8");
+      const parsed: Record<string, unknown> = JSON.parse(originalPackageJson);
+
+      rmSync(schemaPath);
+      const missingSchema = await audit(backend);
+      expect(missingSchema.exitCode).toBe(1);
+      expect(missingSchema.output).toContain("package.schema.json is missing. Run `bun run jive:cicd:build` or `bun run dev`");
+
+      writeFileSync(schemaPath, "{}\n");
+      const staleSchema = await audit(backend);
+      expect(staleSchema.exitCode).toBe(1);
+      expect(staleSchema.output).toContain("package.schema.json is out of date and does not match this abstract's generated schema.");
+
+      writeFileSync(schemaPath, renderPackageSchema(PackageJsonSchema));
+      writeFileSync(packageJsonPath, `${JSON.stringify({ ...parsed, $schema: "./wrong.schema.json" }, JSON.parse("null"), 2)}\n`);
+      const wrongRef = await audit(backend);
+      expect(wrongRef.exitCode).toBe(1);
+      expect(wrongRef.output).toContain('package.json must declare "$schema": "./package.schema.json" (found "./wrong.schema.json")');
+
+      writeFileSync(packageJsonPath, `${JSON.stringify(Record.remove(parsed, "$schema"), JSON.parse("null"), 2)}\n`);
+      const missingRef = await audit(backend);
+      expect(missingRef.exitCode).toBe(1);
+      expect(missingRef.output).toContain('package.json must declare "$schema": "./package.schema.json"');
+
+      writeFileSync(packageJsonPath, `${JSON.stringify({ ...parsed, jive: {} }, JSON.parse("null"), 2)}\n`);
+      const invalidManifest = await audit(backend);
+      expect(invalidManifest.exitCode).toBe(1);
+      expect(invalidManifest.output).toContain("package.json does not match the abstract's schema");
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "scopes Convex query scan checks to affected TypeScript files on incremental audits and scans all files with --all",
+    async () => {
+      const backend = await newBackend("incremental-convex-scans");
+      writeFileSync(
+        join(backend, "convex/untouchedScan.ts"),
+        'import { Option } from "effect";\nimport { query } from "./_generated/server";\n\nexport const scan = query({\n  args: {},\n  handler: async (ctx) => Option.isSome(Option.fromNullOr(await ctx.db.query("deploys").first())),\n});\n',
+      );
+      expect((await run(["git", "add", "--all"], backend)).exitCode).toBe(0);
+      const gitCommit = ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"];
+      expect((await run([...gitCommit, "commit", "--quiet", "-m", "initial"], backend)).exitCode).toBe(0);
+      expect((await run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], backend)).exitCode).toBe(0);
+
+      writeFileSync(join(backend, "README.md"), "# Backend\n");
+      const docEdit = await audit(backend);
+      expect({ exitCode: docEdit.exitCode, output: docEdit.exitCode === 0 ? "" : docEdit.output }).toEqual({ exitCode: 0, output: "" });
+      expect(docEdit.output).toContain('Skipping lint extension "convex-scans": no matching affected files');
+
+      writeFileSync(
+        join(backend, "convex/touchedClean.ts"),
+        'import { Option } from "effect";\nimport { query } from "./_generated/server";\n\nexport const latest = query({\n  args: {},\n  handler: async (ctx) => Option.isSome(Option.fromNullOr(await ctx.db.query("deploys").withIndex("by_creation_time").first())),\n});\n',
+      );
+      const cleanEdit = await audit(backend);
+      expect({ exitCode: cleanEdit.exitCode, output: cleanEdit.exitCode === 0 ? "" : cleanEdit.output }).toEqual({ exitCode: 0, output: "" });
+      expect(cleanEdit.output).toContain('Running lint extension "convex-scans" on 1 affected file(s)');
+      expect(cleanEdit.output).toContain("0 Convex query scan problem(s)");
+
+      const fullAudit = await audit(backend, {}, ["--all"]);
+      expect(fullAudit.exitCode).toBe(1);
+      expect(fullAudit.output).toContain("convex/untouchedScan.ts:6:");
+      expect(fullAudit.output).toContain("no-convex-full-table-scan");
     },
     TIMEOUT_MS,
   );

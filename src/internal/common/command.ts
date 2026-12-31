@@ -1,6 +1,6 @@
+import type { Layer } from "effect";
 import { makeCicdCommandFactory, type CicdCommandFactory } from "jive-abstract-library";
 import { name as PACKAGE_NAME } from "../../../package.json";
-import type { BackendModules } from "../modules";
 import { layerLive } from "./layer";
 
 export const {
@@ -10,4 +10,4 @@ export const {
   makeDeployCommand,
   makeDeployPlanCommand,
   makeUnifiedDeployPlanCommand,
-}: CicdCommandFactory<BackendModules> = makeCicdCommandFactory(layerLive, { abstraction: PACKAGE_NAME });
+}: CicdCommandFactory<Layer.Success<typeof layerLive>> = makeCicdCommandFactory(layerLive, { abstraction: PACKAGE_NAME });

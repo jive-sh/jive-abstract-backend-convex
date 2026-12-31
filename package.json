@@ -12,7 +12,7 @@
   "dependencies": {
     "@effect/platform-bun": "^4.0.0",
     "effective-modules": "0.3.1-effect4",
-    "jive-abstract-library": "0.34.0",
+    "jive-abstract-library": "0.35.0",
     "typescript": "^5.9.3"
   },
   "devDependencies": {

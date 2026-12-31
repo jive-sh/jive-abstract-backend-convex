@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { currentEnvironment } from "jive-abstract-library";
+import { currentEnvironment, renderPackageSchema } from "jive-abstract-library";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { PackageJsonSchema } from "../src/internal/public/manifest";
 
 const CLI = resolve(import.meta.dir, "../src/entrypoints/jive-backend-convex.ts");
 
@@ -21,6 +22,8 @@ test("dev keeps package.schema.json current in a backend, which has no src folde
       writeFileSync(manifest, text);
       await Bun.sleep(500);
     }
+    const rendered = readFileSync(schema, "utf8");
+    expect(rendered).toBe(renderPackageSchema(PackageJsonSchema));
   } finally {
     dev.kill();
     await dev.exited;
