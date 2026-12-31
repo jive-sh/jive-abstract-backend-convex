@@ -258,7 +258,7 @@ A package changes them in its `Preview` environment, naming all three:
 - **When the expiry can't be set, the deploy fails** before it pushes, too. The deployment then keeps the expiry it had: Convex gives a
   new preview [5 or 14 days, by plan](https://docs.convex.dev/production/multiple-deployments#preview).
 - **No other deployment gets a limit or an expiry.** Convex would delete production too if production had an expiry. So the hook first
-  asks Convex what the deployment is, and goes on only if its type is `preview` and its identifier is this pull request's.
+  asks Convex what the deployment is, and goes on only if its type is `preview` and its reference is this pull request's.
 
 Closing a pull request does not delete its preview yet: the shared pipeline has no step for it, so the expiry does.
 

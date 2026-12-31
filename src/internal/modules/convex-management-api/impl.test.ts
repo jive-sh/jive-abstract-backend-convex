@@ -14,11 +14,11 @@ import type { ConvexDeployment } from "./interface";
  */
 
 const DEPLOYMENT: ConvexDeployment = { name: "calm-newt-1", cloudUrl: "https://calm-newt-1.convex.cloud" };
+/** What Convex answers about one preview: no `previewIdentifier`, which its list of deployments does give. */
 const PREVIEW = {
   name: "calm-newt-1",
   deploymentType: "preview",
   reference: "preview/pr-42",
-  previewIdentifier: "pr-42",
   deploymentUrl: "https://calm-newt-1.convex.cloud",
   kind: "cloud",
 };
@@ -72,10 +72,10 @@ test("a preview lasts 3 days, and at least the 30 minutes Convex asks for withou
 test.each([
   { name: "the production deployment", found: { ...PREVIEW, deploymentType: "prod", reference: "production" } },
   { name: "a named environment's deployment", found: { ...PREVIEW, deploymentType: "prod", reference: "staging" } },
-  { name: "a production deployment that has the preview's identifier and reference", found: { ...PREVIEW, deploymentType: "prod" } },
+  { name: "a production deployment that has the preview's reference", found: { ...PREVIEW, deploymentType: "prod" } },
   { name: "a development deployment", found: { ...PREVIEW, deploymentType: "dev", reference: "dev/someone" } },
   { name: "a custom deployment", found: { ...PREVIEW, deploymentType: "custom", reference: "custom" } },
-  { name: "another pull request's preview", found: { ...PREVIEW, reference: "preview/pr-7", previewIdentifier: "pr-7" } },
+  { name: "another pull request's preview", found: { ...PREVIEW, reference: "preview/pr-7" } },
   { name: "another deployment than the one asked about", found: { ...PREVIEW, name: "happy-otter-123" } },
 ])("$name never gets an expiry", async ({ found }) => {
   const { exit, changes } = await expire({ found, minutes: PREVIEW_LIFETIME_MINUTES });

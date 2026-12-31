@@ -1275,14 +1275,16 @@ describe("production on a deploy key and Preview on a team access token", () => 
 
   const PREVIEW = "calm-newt-1";
   const inPreview = (text: string) => text.replaceAll(LATEST.name, PREVIEW);
-  const PREVIEW_DEPLOYMENT = {
+  /** The preview as Convex describes it when asked about it alone. */
+  const PREVIEW_ALONE = {
     name: PREVIEW,
     deploymentType: "preview",
     reference: "preview/pr-42",
-    previewIdentifier: "pr-42",
     deploymentUrl: `https://${PREVIEW}.convex.cloud`,
     kind: "cloud",
   };
+  /** The same in the list of the project's deployments, which has its identifier too. */
+  const PREVIEW_DEPLOYMENT = { ...PREVIEW_ALONE, previewIdentifier: "pr-42" };
   const LIST_LIMITS = `GET https://${PREVIEW}.convex.cloud/api/v1/list_usage_limits`;
   const CREATE_LIMIT = `POST https://${PREVIEW}.convex.cloud/api/v1/create_usage_limit`;
   const UPDATE_LIMIT = `POST https://${PREVIEW}.convex.cloud/api/v1/update_usage_limit`;
@@ -1294,7 +1296,7 @@ describe("production on a deploy key and Preview on a team access token", () => 
     [LIST_DEPLOYMENTS]: ok([LATEST, PREVIEW_DEPLOYMENT]),
     [LIST_LIMITS]: ok({ usageLimits: [] }),
     [CREATE_LIMIT]: { status: 200, body: "" },
-    [FIND_PREVIEW]: ok(PREVIEW_DEPLOYMENT),
+    [FIND_PREVIEW]: ok(PREVIEW_ALONE),
     [EXPIRE_PREVIEW]: { status: 200, body: "" },
   };
 
@@ -1468,7 +1470,7 @@ describe("production on a deploy key and Preview on a team access token", () => 
     },
     {
       name: "Convex says its deployment is a production one, which gets no expiry",
-      answers: { [FIND_PREVIEW]: ok({ ...PREVIEW_DEPLOYMENT, deploymentType: "prod", reference: "latest" }) },
+      answers: { [FIND_PREVIEW]: ok({ ...PREVIEW_ALONE, deploymentType: "prod", reference: "latest" }) },
       calls: LIMITING_CALLS.slice(0, -1),
       problem: `Refusing to have Convex delete ${PREVIEW}: it is not preview deployment "pr-42", but ${PREVIEW}, of type "prod" with reference "latest"`,
     },

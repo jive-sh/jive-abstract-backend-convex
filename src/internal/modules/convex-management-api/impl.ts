@@ -138,7 +138,9 @@ export class ConvexManagementApiImpl extends implementing(backendModules.ConvexM
       },
       Deployment,
     );
-    if (found.name !== name || !matchesTarget(found, target)) {
+    // Asked about one deployment, Convex doesn't give the identifier its list does. The reference is as unique in a project.
+    const isThisPreview = found.kind === "cloud" && found.deploymentType === "preview" && found.reference === `preview/${input.previewIdentifier}`;
+    if (found.name !== name || !isThisPreview) {
       return yield* Effect.fail(
         `Refusing to have Convex delete ${name}: it is not ${describeTarget(target)}, but ${found.name}, of type "${found.deploymentType}" with reference "${found.reference}"`,
       );
