@@ -24,6 +24,7 @@ import {
   type ManifestText,
   type PlanManifestText,
 } from "../src/internal/public/manifest-text.test";
+import { EMPTY_DOMAIN_HOST, type FakeJiveState } from "./fake-jive";
 import { withHookRun, type HookInput, type Reply } from "./run-hook";
 
 /**
@@ -565,16 +566,25 @@ describe("the variables a deploy sets", () => {
 describe("custom domains", () => {
   const CANONICAL = { domain: "api.example.com", destination: "convexCloud", canonical: true };
   const PLAIN = { domain: "http.example.com", destination: "convexSite", canonical: false };
+  const APEX = { domain: "example.com", destination: "convexSite", canonical: true };
   const UNVERIFIED_WARNING =
-    "api.example.com is not verified yet, so convexCloud keeps Convex's default URL. Create a CNAME from " +
-    "api.example.com to convex.domains and the TXT record at _convex_domains.api.example.com that the Convex " +
-    "dashboard shows; the next deploy after verification makes it canonical.\n";
+    "api.example.com is not verified yet, so convexCloud keeps Convex's default URL. Its CNAME (api.example.com -> " +
+    "convex.domains) and TXT (_convex_domains.api.example.com -> happy-otter-123) records are configured; the next " +
+    "deploy after Convex verifies them makes it canonical.\n";
   const ADD_DOMAIN = `POST ${MANAGEMENT}/deployments/happy-otter-123/create_custom_domain`;
   const domainCalls = (calls: ReadonlyArray<string>) => calls.filter((call) => call.startsWith(ADD_DOMAIN) || call.startsWith(SET_CANONICAL_URL));
-  const deploying = withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL, PLAIN] });
+  const EXAMPLE_ZONE = { id: "example.com", name: "example.com", nameServers: ["ns1.cloudflare.com"] };
+  const withDomainHost = (input: HookInput, domainHost: FakeJiveState): HookInput => ({ ...input, domainHost });
+  const inputFlag = ["--input", expect.stringMatching(/^@.+[/\\]input\.json$/)];
+  const getZoneCmd = ["org", "example", "on", "domain-host.zone", "get", ...inputFlag];
+  const recordSetCmd = (action: string) => ["org", "example", "on", "domain-host.record-set", action, ...inputFlag];
+  const deploying = withDomainHost(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL, PLAIN] }), {
+    ...EMPTY_DOMAIN_HOST,
+    zones: [EXAMPLE_ZONE],
+  });
 
   test.concurrent(
-    "adds a missing one, reports an undeclared one, and makes the verified canonical one the deployment's URL",
+    "adds a missing one, reconciles CNAME and TXT records, reports an undeclared one, and makes the verified canonical one the deployment's URL",
     () =>
       withHookRun(
         withConvex(deploying, {
@@ -591,14 +601,43 @@ describe("custom domains", () => {
             `${ADD_DOMAIN} (Bearer team-token) {"domain":"http.example.com","requestDestination":"convexSite"}`,
             `${SET_CANONICAL_URL} (Convex team-token) {"requestDestination":"convexCloud","url":"https://api.example.com"}`,
           ]);
-          expect(run.stderr).toContain(
-            [
-              "Adding custom domain http.example.com (convexSite)",
-              "old.example.com (convexSite) is on happy-otter-123 but not declared; leaving it",
-              "Setting the convexCloud canonical URL to https://api.example.com",
-              "",
-            ].join("\n"),
-          );
+          expect(run.domainHost().recordSets).toEqual([
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/txt",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "TXT",
+              values: ["happy-otter-123"],
+              ttlSeconds: Option.none(),
+            },
+            { id: "example.com/http/cname", zone: "example.com", name: "http", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.http/txt",
+              zone: "example.com",
+              name: "_convex_domains.http",
+              type: "TXT",
+              values: ["happy-otter-123"],
+              ttlSeconds: Option.none(),
+            },
+          ]);
+          expect(run.domainHost().calls.map(({ args }) => args)).toEqual([
+            getZoneCmd,
+            getZoneCmd,
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+            getZoneCmd,
+            getZoneCmd,
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+          ]);
+          expect(run.stderr).toContain("Adding custom domain http.example.com (convexSite)\n");
+          expect(run.stderr).toContain("old.example.com (convexSite) is on happy-otter-123 but not declared; leaving it\n");
+          expect(run.stderr).toContain("Setting the convexCloud canonical URL to https://api.example.com\n");
           expect(run.exitCode).toBe(0);
         },
       ),
@@ -611,12 +650,26 @@ describe("custom domains", () => {
   ];
   for (const { name, body } of unverified) {
     test.concurrent(
-      `leaves the default URL while Convex reports the canonical one ${name}`,
+      `reconciles DNS records and leaves the default URL while Convex reports the canonical one ${name}`,
       () =>
         withHookRun(
-          withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }), { [CUSTOM_DOMAINS]: { status: 200, body: `{"domains":[${body}]}` } }),
+          withDomainHost(
+            withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }), { [CUSTOM_DOMAINS]: { status: 200, body: `{"domains":[${body}]}` } }),
+            { ...EMPTY_DOMAIN_HOST, zones: [EXAMPLE_ZONE] },
+          ),
           (run) => {
             expect(domainCalls(run.calls)).toEqual([]);
+            expect(run.domainHost().recordSets).toEqual([
+              { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+              {
+                id: "example.com/_convex_domains.api/txt",
+                zone: "example.com",
+                name: "_convex_domains.api",
+                type: "TXT",
+                values: ["happy-otter-123"],
+                ttlSeconds: Option.none(),
+              },
+            ]);
             expect(run.stderr).toContain(UNVERIFIED_WARNING);
             expect(run.exitCode).toBe(0);
           },
@@ -624,6 +677,258 @@ describe("custom domains", () => {
       TIMEOUT_MS,
     );
   }
+
+  test.concurrent(
+    "suffix-walks past refused narrower zone to create subdomain records, and creates apex CNAME (@) and _convex_domains TXT records",
+    async () => {
+      await withHookRun(
+        withDomainHost(
+          withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }), {
+            [CUSTOM_DOMAINS]: ok({ domains: [{ domain: "api.example.com", requestDestination: "convexCloud", verificationTime: 1 }] }),
+          }),
+          {
+            ...EMPTY_DOMAIN_HOST,
+            zones: [EXAMPLE_ZONE],
+            refusals: { "domain-host.zone:get:api.example.com": 'Error: repository:1 has no grant of "read" on the zone "api.example.com"' },
+          },
+        ),
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(run.domainHost().calls.map(({ args }) => args)).toEqual([
+            getZoneCmd,
+            getZoneCmd,
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+          ]);
+          expect(run.domainHost().recordSets).toEqual([
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/txt",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "TXT",
+              values: ["happy-otter-123"],
+              ttlSeconds: Option.none(),
+            },
+          ]);
+        },
+      );
+
+      await withHookRun(
+        withDomainHost(
+          withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [APEX] }), {
+            [CUSTOM_DOMAINS]: ok({ domains: [{ domain: "example.com", requestDestination: "convexSite", verificationTime: 1 }] }),
+          }),
+          { ...EMPTY_DOMAIN_HOST, zones: [EXAMPLE_ZONE] },
+        ),
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(run.domainHost().calls.map(({ args }) => args)).toEqual([
+            getZoneCmd,
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+            recordSetCmd("get"),
+            recordSetCmd("create"),
+          ]);
+          expect(run.domainHost().recordSets).toEqual([
+            { id: "example.com/@/cname", zone: "example.com", name: "@", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains/txt",
+              zone: "example.com",
+              name: "_convex_domains",
+              type: "TXT",
+              values: ["happy-otter-123"],
+              ttlSeconds: Option.none(),
+            },
+          ]);
+        },
+      );
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "updates drifted CNAME and TXT record sets and performs an idempotent no-op when both already match",
+    async () => {
+      const base = withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }), {
+        [CUSTOM_DOMAINS]: ok({ domains: [{ domain: "api.example.com", requestDestination: "convexCloud", verificationTime: 1 }] }),
+      });
+
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          recordSets: [
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["stale.example.net"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/txt",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "TXT",
+              values: ["old-otter-999"],
+              ttlSeconds: Option.none(),
+            },
+          ],
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(run.domainHost().calls.map(({ args }) => args)).toEqual([
+            getZoneCmd,
+            getZoneCmd,
+            recordSetCmd("get"),
+            recordSetCmd("update"),
+            recordSetCmd("get"),
+            recordSetCmd("update"),
+          ]);
+          expect(run.domainHost().recordSets).toEqual([
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/txt",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "TXT",
+              values: ["happy-otter-123"],
+              ttlSeconds: Option.none(),
+            },
+          ]);
+        },
+      );
+
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          recordSets: [
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains."], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/txt",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "TXT",
+              values: ['"happy-otter-123"'],
+              ttlSeconds: Option.none(),
+            },
+          ],
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(0);
+          expect(run.domainHost().calls.map(({ args }) => args)).toEqual([getZoneCmd, getZoneCmd, recordSetCmd("get"), recordSetCmd("get")]);
+        },
+      );
+    },
+    TIMEOUT_MS,
+  );
+
+  test.concurrent(
+    "fails deploy non-zero naming the exact record-set scope on DNS conflicts, missing permissions, and missing zones",
+    async () => {
+      const base = withConvex(withEnvironment(TEAM_TOKEN_DEPLOY, { customDomains: [CANONICAL] }), {
+        [CUSTOM_DOMAINS]: ok({ domains: [{ domain: "api.example.com", requestDestination: "convexCloud", verificationTime: 1 }] }),
+      });
+
+      // CNAME conflict (existing A record at same hostname).
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          recordSets: [{ id: "example.com/api/a", zone: "example.com", name: "api", type: "A", values: ["198.51.100.10"], ttlSeconds: Option.none() }],
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(1);
+          expect(run.stderr).toContain('Cannot create DNS CNAME record set "example.com/api/cname"');
+          expect(run.stderr).toContain('Conflicting A record set already exists at "api" in zone "example.com"');
+          expect(domainCalls(run.calls)).toEqual([]);
+        },
+      );
+
+      // TXT conflict (existing CNAME at _convex_domains.api).
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          recordSets: [
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["convex.domains"], ttlSeconds: Option.none() },
+            {
+              id: "example.com/_convex_domains.api/cname",
+              zone: "example.com",
+              name: "_convex_domains.api",
+              type: "CNAME",
+              values: ["other.example.net"],
+              ttlSeconds: Option.none(),
+            },
+          ],
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(1);
+          expect(run.stderr).toContain('Cannot create DNS TXT record set "example.com/_convex_domains.api/txt"');
+          expect(run.stderr).toContain('Conflicting CNAME record set already exists at "_convex_domains.api" in zone "example.com"');
+          expect(domainCalls(run.calls)).toEqual([]);
+        },
+      );
+
+      // Missing read permission on CNAME record set.
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          refusals: {
+            "domain-host.record-set:get:example.com/api/cname": 'Error: repository:1 has no grant of "read" on the recordSet "example.com/api/cname"',
+          },
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(1);
+          expect(run.stderr).toContain('domain-host.record-set get requires the "read" permission on "example.com/api/cname"');
+          expect(domainCalls(run.calls)).toEqual([]);
+        },
+      );
+
+      // Missing write permission on TXT record set create.
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          refusals: {
+            "domain-host.record-set:create:example.com/_convex_domains.api/txt":
+              'Error: repository:1 has no grant of "write" on the recordSet "example.com/_convex_domains.api/txt"',
+          },
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(1);
+          expect(run.stderr).toContain('domain-host.record-set create requires the "write" permission on "example.com/_convex_domains.api/txt"');
+          expect(domainCalls(run.calls)).toEqual([]);
+        },
+      );
+
+      // Missing write permission on CNAME record set update.
+      await withHookRun(
+        withDomainHost(base, {
+          ...EMPTY_DOMAIN_HOST,
+          zones: [EXAMPLE_ZONE],
+          recordSets: [
+            { id: "example.com/api/cname", zone: "example.com", name: "api", type: "CNAME", values: ["stale.example.net"], ttlSeconds: Option.none() },
+          ],
+          refusals: {
+            "domain-host.record-set:update:example.com/api/cname": 'Error: repository:1 has no grant of "write" on the recordSet "example.com/api/cname"',
+          },
+        }),
+        (run) => {
+          expect(run.exitCode).toBe(1);
+          expect(run.stderr).toContain('domain-host.record-set update requires the "write" permission on "example.com/api/cname"');
+          expect(domainCalls(run.calls)).toEqual([]);
+        },
+      );
+
+      // Missing zone in domain-host.
+      await withHookRun(withDomainHost(base, EMPTY_DOMAIN_HOST), (run) => {
+        expect(run.exitCode).toBe(1);
+        expect(run.stderr).toContain('No DNS zone matching "api.example.com" was found in example\'s domain-host');
+        expect(domainCalls(run.calls)).toEqual([]);
+      });
+    },
+    TIMEOUT_MS,
+  );
 
   test.concurrent(
     "goes back to Convex's default when the deployment's URL is a domain no longer canonical",
@@ -634,6 +939,7 @@ describe("custom domains", () => {
         }),
         (run) => {
           expect(domainCalls(run.calls)).toEqual([`${SET_CANONICAL_URL} (Convex team-token) {"requestDestination":"convexCloud"}`]);
+          expect(run.domainHost().calls).toEqual([]);
           expect(run.stderr).toContain("Setting the convexCloud canonical URL to Convex's default\n");
           expect(run.exitCode).toBe(0);
         },
@@ -645,6 +951,7 @@ describe("custom domains", () => {
     "stops when a missing one cannot be added",
     () =>
       withHookRun(withConvex(deploying, { [ADD_DOMAIN]: refused }), (run) => {
+        expect(run.domainHost().calls).toEqual([]);
         expect(run.stderr).toEndWith(`✗ Could not add custom domain api.example.com (convexCloud) to happy-otter-123: ${REFUSED}\n`);
         expect(run.exitCode).toBe(1);
       }),

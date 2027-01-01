@@ -15,11 +15,55 @@ import {
 } from "../../public/manifest";
 import { ConvexCredential } from "../convex-credential/interface";
 import type { ConvexDeployment } from "../convex-management-api/interface";
+import { recordSetId } from "../domain-host/impl";
+import type { DnsZone } from "../domain-host/interface";
 import { backendModules } from "../index";
 import { deploymentTargetFor, describeTarget, type DeploymentTarget } from "./deployment-target";
 import type { IBackend } from "./interface";
 
 const DESTINATIONS: ReadonlyArray<RequestDestination> = ["convexCloud", "convexSite"];
+/** Target host Convex expects custom-domain CNAME records to point at. */
+export const CONVEX_CUSTOM_DOMAIN_CNAME_TARGET = "convex.domains";
+/** Subdomain prefix Convex reads for custom-domain ownership verification TXT records. */
+export const CONVEX_CUSTOM_DOMAIN_TXT_PREFIX = "_convex_domains";
+
+/** Normalizes a DNS hostname for case-insensitive comparison without trailing dots. */
+export function normalizeDnsName(name: string): string {
+  return name.trim().toLowerCase().replace(/\.+$/, "");
+}
+
+/** Normalizes a DNS TXT value for idempotency checks, stripping one optional pair of surrounding quotes. */
+export function normalizeTxtValue(value: string): string {
+  return value.trim().replace(/^"(.*)"$/, "$1");
+}
+
+/**
+ * Relative DNS record name for `domain` inside `zone` (`"@"` when `domain` is the zone apex, otherwise the lowercase
+ * prefix stripped of `.${normalizedZone}`).
+ */
+export function relativeDnsNameInZone(domain: string, zone: string): string {
+  const normalizedZone = normalizeDnsName(zone);
+  const normalizedDomain = normalizeDnsName(domain);
+  if (normalizedDomain === "" || normalizedDomain === "@" || normalizedDomain === normalizedZone) return "@";
+  if (normalizedDomain.endsWith(`.${normalizedZone}`)) return normalizedDomain.slice(0, -(normalizedZone.length + 1));
+  return normalizedDomain;
+}
+
+/**
+ * Candidate DNS zone names for `domain`, ordered most-specific first (e.g. `"api.example.com"` -> `["api.example.com", "example.com"]`),
+ * stopping at 2-label parent zones. Walking suffixes via `domain-host.zone get` lets deploy jobs hold a least-privilege
+ * grant scoped strictly to the target zone rather than a wildcard `*` zone-list grant.
+ */
+export function candidateZonesFor(domain: string): ReadonlyArray<string> {
+  const labels = normalizeDnsName(domain)
+    .split(".")
+    .filter((label) => label.length > 0);
+  const candidates: Array<string> = [];
+  for (let start = 0; start <= labels.length - 2; start += 1) {
+    candidates.push(labels.slice(start).join("."));
+  }
+  return candidates;
+}
 
 export class BackendImpl
   extends implementing(backendModules.Backend).uses(
@@ -28,6 +72,7 @@ export class BackendImpl
     backendModules.ConvexManagementApi,
     backendModules.ConvexDeploymentApi,
     backendModules.ConvexCli,
+    backendModules.DomainHost,
     backendModules.EnvironmentVariables,
     backendModules.ClientPackage,
   )
@@ -63,7 +108,13 @@ export class BackendImpl
       DeployKey: ({ key }) => effunct(this.pushFunctions.bind(this))({ deployKey: key, environment, context, maybeAfterDeploy }),
     });
     yield* ConvexCredential.$match(credential, {
-      TeamAccessToken: () => effunct(this.applyCustomDomains.bind(this))(deployment, config.customDomains),
+      TeamAccessToken: () =>
+        effunct(this.applyCustomDomains.bind(this))({
+          deployment,
+          declared: config.customDomains,
+          organization: context.repository.owner.toLowerCase(),
+          isPreview: target._tag === "Preview",
+        }),
       // The manifest allows no custom domains with a deploy key; listing the deployment's needs the Management API.
       DeployKey: () => Effect.log(`Custom domains: none declared, and ${DEPLOY_KEY_SECRET} cannot list any others; canonical URLs are left as they are`),
     });
@@ -215,12 +266,20 @@ export class BackendImpl
   }
 
   /**
-   * Adds every declared domain the deployment lacks, then points each destination's canonical URL at its
-   * canonical domain once Convex has verified it, and at Convex's default otherwise. Convex accepts an
-   * unverified domain as canonical, which would send every client to a host that does not answer yet.
-   * Domains the package no longer declares are reported, never deleted: removing one takes a live hostname down.
+   * Adds every declared domain the deployment lacks, reconciles its DNS records (`CNAME` to `convex.domains` and
+   * verification `TXT` at `_convex_domains.<domain>`) through the organization's `domain-host` connector on non-Preview
+   * environments, then points each destination's canonical URL at its canonical domain once Convex has verified it, and
+   * at Convex's default otherwise. Convex accepts an unverified domain as canonical, which would send every client to a
+   * host that does not answer yet. Domains the package no longer declares are reported, never deleted: removing one
+   * takes a live hostname down.
    */
-  private *applyCustomDomains(deployment: ConvexDeployment, declared: ReadonlyArray<CustomDomain>): EffectGen<void, string> {
+  private *applyCustomDomains(input: {
+    readonly deployment: ConvexDeployment;
+    readonly declared: ReadonlyArray<CustomDomain>;
+    readonly organization: string;
+    readonly isPreview: boolean;
+  }): EffectGen<void, string> {
+    const { deployment, declared, organization, isPreview } = input;
     const management = this.dependencies.ConvexManagementApi;
     const existing = yield* management.listCustomDomains(deployment);
     for (const domain of declared) {
@@ -231,6 +290,16 @@ export class BackendImpl
     for (const domain of existing) {
       if (!declared.some((d) => d.domain === domain.domain && d.destination === domain.destination)) {
         yield* Effect.logWarning(`${domain.domain} (${domain.destination}) is on ${deployment.name} but not declared; leaving it`);
+      }
+    }
+
+    if (!isPreview && declared.length > 0) {
+      const uniqueDomains = Arr.dedupeWith(
+        declared.map((entry) => entry.domain),
+        (left, right) => normalizeDnsName(left) === normalizeDnsName(right),
+      );
+      for (const domain of uniqueDomains) {
+        yield* this.reconcileCustomDomainDns({ organization, deployment, domain });
       }
     }
 
@@ -245,9 +314,9 @@ export class BackendImpl
       if (Option.isSome(maybeCanonical) && Option.isNone(maybeVerified)) {
         const domain = maybeCanonical.value;
         yield* Effect.logWarning(
-          `${domain} is not verified yet, so ${destination} keeps Convex's default URL. Create a CNAME from ` +
-            `${domain} to convex.domains and the TXT record at _convex_domains.${domain} that the Convex ` +
-            `dashboard shows; the next deploy after verification makes it canonical.`,
+          `${domain} is not verified yet, so ${destination} keeps Convex's default URL. Its CNAME (${domain} -> ` +
+            `${CONVEX_CUSTOM_DOMAIN_CNAME_TARGET}) and TXT (${CONVEX_CUSTOM_DOMAIN_TXT_PREFIX}.${domain} -> ` +
+            `${deployment.name}) records are configured; the next deploy after Convex verifies them makes it canonical.`,
         );
       }
       const maybeWantedUrl = Option.map(maybeVerified, (domain) => `https://${domain}`);
@@ -258,5 +327,111 @@ export class BackendImpl
       yield* Effect.log(`Setting the ${destination} canonical URL to ${Option.getOrElse(maybeWantedUrl, () => "Convex's default")}`);
       yield* this.dependencies.ConvexDeploymentApi.setCanonicalUrl({ deployment, destination, maybeUrl: maybeWantedUrl });
     }
+  }
+
+  /**
+   * Resolves the owning zone for `domain` via suffix-walking `domain-host.zone get` and idempotently reconciles both
+   * required Convex DNS record sets (`<zone>/<relativeName>/cname -> convex.domains` and
+   * `<zone>/<txtRelativeName>/txt -> <deployment.name>`) via least-privilege `domain-host.record-set`.
+   */
+  private *reconcileCustomDomainDns(input: {
+    readonly organization: string;
+    readonly deployment: ConvexDeployment;
+    readonly domain: string;
+  }): EffectGen<void, string> {
+    const { organization, deployment, domain } = input;
+    const zone = yield* this.resolveZone(organization, domain);
+
+    const cnameRelativeName = relativeDnsNameInZone(domain, zone.name);
+    const cnameRecordSetId = recordSetId({ zone: zone.name, name: cnameRelativeName, type: "CNAME" });
+    yield* this.reconcileRecordSet({
+      organization,
+      zone: zone.name,
+      relativeName: cnameRelativeName,
+      type: "CNAME",
+      id: cnameRecordSetId,
+      displayName: domain,
+      desiredValue: CONVEX_CUSTOM_DOMAIN_CNAME_TARGET,
+      matchesExisting: (value) => normalizeDnsName(value) === CONVEX_CUSTOM_DOMAIN_CNAME_TARGET,
+    });
+
+    const txtFqdn = `${CONVEX_CUSTOM_DOMAIN_TXT_PREFIX}.${normalizeDnsName(domain)}`;
+    const txtRelativeName = relativeDnsNameInZone(txtFqdn, zone.name);
+    const txtRecordSetId = recordSetId({ zone: zone.name, name: txtRelativeName, type: "TXT" });
+    yield* this.reconcileRecordSet({
+      organization,
+      zone: zone.name,
+      relativeName: txtRelativeName,
+      type: "TXT",
+      id: txtRecordSetId,
+      displayName: txtFqdn,
+      desiredValue: deployment.name,
+      matchesExisting: (value) => normalizeTxtValue(value) === deployment.name,
+    });
+  }
+
+  private *reconcileRecordSet(input: {
+    readonly organization: string;
+    readonly zone: string;
+    readonly relativeName: string;
+    readonly type: "CNAME" | "TXT";
+    readonly id: string;
+    readonly displayName: string;
+    readonly desiredValue: string;
+    readonly matchesExisting: (value: string) => boolean;
+  }): EffectGen<void, string> {
+    const { DomainHost } = this.dependencies;
+    const maybeExisting = yield* DomainHost.getRecordSet(input.organization, input.id);
+    if (Option.isSome(maybeExisting)) {
+      const existing = maybeExisting.value;
+      if (existing.values.length === 1 && Option.exists(Arr.head(existing.values), input.matchesExisting)) {
+        yield* Effect.log(`DNS ${input.type} ${input.displayName} -> ${input.desiredValue} is already configured in zone ${input.zone} (${input.id})`);
+        return;
+      }
+      yield* Effect.log(`Updating DNS ${input.type} ${input.displayName} (${input.id}) from [${existing.values.join(", ")}] to ${input.desiredValue}`);
+      yield* DomainHost.updateRecordSet(input.organization, { id: existing.id, values: [input.desiredValue] });
+      yield* Effect.log(`Updated DNS ${input.type} ${input.displayName} -> ${input.desiredValue} (${input.id})`);
+      return;
+    }
+
+    yield* Effect.log(`Creating DNS ${input.type} ${input.displayName} -> ${input.desiredValue} (${input.id})`);
+    yield* DomainHost.createRecordSet(input.organization, {
+      zone: input.zone,
+      name: input.relativeName,
+      type: input.type,
+      values: [input.desiredValue],
+    });
+    yield* Effect.log(`Created DNS ${input.type} ${input.displayName} -> ${input.desiredValue} (${input.id})`);
+  }
+
+  /**
+   * Walks domain suffixes most-specific first via `domain-host.zone get` so a least-privilege grant on the owning zone
+   * (e.g. `example.com`) succeeds even when narrower sub-zone probes (e.g. `api.example.com`) are refused or missing.
+   * Fails hard with the collected refusal(s) when no candidate zone resolves.
+   */
+  private *resolveZone(organization: string, domain: string): EffectGen<DnsZone, string> {
+    const { DomainHost } = this.dependencies;
+    const candidates = candidateZonesFor(domain);
+    const refusals: Array<string> = [];
+    for (const candidate of candidates) {
+      const attempt = yield* Effect.result(
+        Effect.gen(function* () {
+          return yield* DomainHost.getZone(organization, candidate);
+        }),
+      );
+      if (Result.isFailure(attempt)) {
+        refusals.push(attempt.failure);
+        continue;
+      }
+      if (Option.isSome(attempt.success)) return attempt.success.value;
+    }
+    if (refusals.length > 0) {
+      return yield* Effect.fail(
+        `Cannot resolve DNS zone for "${domain}" in ${organization}'s domain-host (checked ${candidates.join(", ")}): ${refusals.join("; ")}`,
+      );
+    }
+    return yield* Effect.fail(
+      `No DNS zone matching "${domain}" was found in ${organization}'s domain-host (checked ${candidates.join(", ")}). Ensure the zone exists in ${organization}'s domain-host connector and is within its reach.`,
+    );
   }
 }

@@ -118,7 +118,7 @@ export type RequestDestination = typeof RequestDestination.Type;
 const CustomDomain = Schema.Struct({
   domain: Schema.NonEmptyString.check(Schema.isPattern(/^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/)).annotate({
     description:
-      'A hostname you control, e.g. "api.example.com". Its DNS records (a CNAME to convex.domains and a TXT at _convex_domains.<domain>) are yours to create; the deploy reports whether Convex has verified them.',
+      'A hostname you control, e.g. "api.example.com". On deploy, its DNS records (a CNAME to convex.domains and a verification TXT at _convex_domains.<domain>) are reconciled through the organization\'s domain-host connector, and the deploy reports whether Convex has verified them.',
   }),
   destination: RequestDestination,
   canonical: Schema.Boolean.annotate({
