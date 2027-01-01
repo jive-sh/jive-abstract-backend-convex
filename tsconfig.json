@@ -1,6 +1,6 @@
 {
   "extends": "jive-abstract-library/tsconfig.json",
   "include": ["src", "test"],
-  // A package of its own, whose dependencies are not installed here.
-  "exclude": ["dist", "node_modules", "test/fixture"]
+  // Packages of their own, whose dependencies are not installed here.
+  "exclude": ["dist", "node_modules", "src/template", "test/fixture"]
 }
