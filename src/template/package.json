@@ -1,0 +1,51 @@
+{
+  "$schema": "./package.schema.json",
+  "name": "example-backend-convex",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "A Convex backend built with jive-abstract-backend-convex.",
+  "type": "module",
+  "scripts": {
+    "jive:cicd:build:plan": "jive-backend-convex cicd build-plan",
+    "jive:cicd:build": "jive-backend-convex cicd build",
+    "jive:cicd:audit": "jive-backend-convex cicd audit",
+    "jive:cicd:deploy:plan": "jive-backend-convex cicd deploy-plan",
+    "jive:cicd:upload-artifacts": "jive-backend-convex cicd upload-artifacts",
+    "jive:cicd:deploy": "jive-backend-convex cicd deploy",
+    "dev": "jive-backend-convex dev"
+  },
+  "dependencies": {
+    "convex": "1.52.0",
+    "effect": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.14",
+    "convex-test": "0.0.76",
+    "jive-abstract-backend-convex": "0.20.2",
+    "typescript": "^5.9.3"
+  },
+  "jive": {
+    "backend-convex": {
+      "team": 1,
+      "project": "example-backend-convex",
+      "clientPackageName": "example-backend-convex-client",
+      "clientExports": null,
+      "region": "aws-us-east-1",
+      "credential": "CONVEX_TEAM_ACCESS_TOKEN",
+      "environments": {
+        "Production": {
+          "environmentVariables": {},
+          "customDomains": []
+        },
+        "Preview": {
+          "environmentVariables": {},
+          "customDomains": []
+        }
+      },
+      "afterDeploy": {
+        "function": "deploys:record"
+      }
+    }
+  }
+}
