@@ -54,6 +54,29 @@ export class ConvexCliImpl extends implementing(backendModules.ConvexCli).uses(C
     });
   }
 
+  *dev(input: { readonly rootDir: string; readonly args: ReadonlyArray<string> }): EffectGen<void, string> {
+    const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
+    const exitCode = yield* pipe(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const handle = yield* spawner.spawn(
+            ChildProcess.make("bunx", ["convex", "dev", ...input.args], {
+              cwd: input.rootDir,
+              detached: false,
+              extendEnv: true,
+              stdin: "inherit",
+              stdout: "inherit",
+              stderr: "inherit",
+            }),
+          );
+          return yield* handle.exitCode;
+        }),
+      ),
+      Effect.mapError((e) => `Could not run \`convex dev\`: ${e.message}`),
+    );
+    if (exitCode !== 0) return yield* Effect.fail(`Could not run \`convex dev\`: \`bunx convex dev\` exited with code ${exitCode}`);
+  }
+
   private *runTool(run: ToolRun): EffectGen<void, string> {
     const spawner = this.getDependency(ChildProcessSpawner.ChildProcessSpawner);
     const exitCode = yield* pipe(

@@ -9,4 +9,9 @@ export interface IConvexCli {
   deploy(input: { readonly deployKey: Redacted.Redacted<string>; readonly message: string }): EffectGen<void, string>;
   /** Runs one function on the deployment the key names. */
   run(input: { readonly deployKey: Redacted.Redacted<string>; readonly functionName: string; readonly args: Record<string, string> }): EffectGen<void, string>;
+  /**
+   * Runs `convex dev` in `rootDir` so `convex/_generated` stays current against the developer's own or a local
+   * deployment as files change. Inherits stdio so interactive setup prompts and live logs work in the terminal.
+   */
+  dev(input: { readonly rootDir: string; readonly args: ReadonlyArray<string> }): EffectGen<void, string>;
 }
