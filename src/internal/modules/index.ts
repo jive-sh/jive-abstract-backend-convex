@@ -6,7 +6,9 @@ import type { IConvexCredential } from "./convex-credential/interface";
 import type { IConvexDeploymentApi } from "./convex-deployment-api/interface";
 import type { IConvexHttp } from "./convex-http/interface";
 import type { IConvexManagementApi } from "./convex-management-api/interface";
+import type { IDomainHost } from "./domain-host/interface";
 import type { IEnvironmentVariables } from "./environment-variables/interface";
+import type { IJiveCli } from "./jive-cli/interface";
 import type { IPackage } from "./package/interface";
 
 export enum BackendModules {
@@ -16,6 +18,8 @@ export enum BackendModules {
   ConvexManagementApi = "ConvexManagementApi",
   ConvexDeploymentApi = "ConvexDeploymentApi",
   ConvexCli = "ConvexCli",
+  JiveCli = "JiveCli",
+  DomainHost = "DomainHost",
   EnvironmentVariables = "EnvironmentVariables",
   ClientPackage = "ClientPackage",
   Backend = "Backend",
@@ -30,6 +34,8 @@ export const backendModules = interfaces<
     ConvexManagementApi: IConvexManagementApi;
     ConvexDeploymentApi: IConvexDeploymentApi;
     ConvexCli: IConvexCli;
+    JiveCli: IJiveCli;
+    DomainHost: IDomainHost;
     EnvironmentVariables: IEnvironmentVariables;
     ClientPackage: IClientPackage;
     Backend: IBackend;

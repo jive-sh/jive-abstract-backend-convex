@@ -314,12 +314,21 @@ other half. The deployment holds the only copy of a generated key.
 
 ### Custom domains
 
-The deploy adds each declared domain the deployment lacks and reports whether Convex has verified it. Creating
-the DNS records (a `CNAME` to `convex.domains` and the `TXT` record at `_convex_domains.<domain>` shown in the
-Convex dashboard, per [abuse protection](https://docs.convex.dev/production/abuse-protection#setup)) is not done
-here. A domain marked `canonical` becomes the deployment's canonical URL only once Convex reports it verified:
-Convex accepts an unverified domain as canonical, and the published client would then point at a host that does
-not answer. A domain removed from the manifest is reported, not deleted.
+On non-Preview environments, the deploy adds each declared domain the deployment lacks, then reconciles its DNS records
+through the organization's `domain-host` connector (`jive org <owner> on domain-host.zone` and `domain-host.record-set`):
+
+- Discovers the owning zone by suffix-walking `domain-host.zone get` (most-specific first), so the deploy job only needs
+  `read` on the owning `<zone>`.
+- Idempotently creates or updates the `CNAME` record set (`<zone>/<relativeName>/cname` -> `convex.domains`) and the
+  ownership-verification `TXT` record set (`<zone>/<txtRelativeName>/txt` -> `<deployment-name>`, for
+  `_convex_domains.<domain>`, per [abuse protection](https://docs.convex.dev/production/abuse-protection#setup)),
+  requiring `read` and `write` strictly on those two record-set scopes.
+- Conflicts, missing permissions, or DNS provider refusals fail the deploy non-zero, naming the exact
+  `<zone>/<relativeName>/<type>` record-set scope.
+
+A domain marked `canonical` becomes the deployment's canonical URL only once Convex reports it verified: Convex accepts
+an unverified domain as canonical, and the published client would then point at a host that does not answer. A domain
+removed from the manifest is reported, not deleted.
 
 ### The published client
 

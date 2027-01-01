@@ -1,4 +1,5 @@
 import { COMPLETE_MANIFEST, EMPTY_ENVIRONMENT, manifestText, type ManifestText } from "../src/internal/public/manifest-text.test";
+import { EMPTY_DOMAIN_HOST } from "./fake-jive";
 import type { HookInput, Reply } from "./run-hook";
 
 /** What a hook runs against in the hook tests: a package, a run of the pipeline, and a Convex and npm that refuse nothing. */
@@ -81,6 +82,7 @@ export const TEAM_TOKEN_DEPLOY: HookInput = {
   files: filesOf(DEPLOYING),
   convex: CONVEX,
   commands: COMMANDS,
+  domainHost: EMPTY_DOMAIN_HOST,
 };
 
 /** The deploy hook with a production deploy key, as @jive-sh/server runs it, which nothing refuses. */
